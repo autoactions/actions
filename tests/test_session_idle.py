@@ -95,6 +95,55 @@ class SessionIdleTests(unittest.TestCase):
             self.assertIn('release',observed)
             restore.assert_called_once()
 
+    def test_snapshot_drain_polls_lost_reply_and_verifies_fence(self):
+        with mock.patch.object(idle, "exchange", side_effect=["draining", None, "ready", "ready"]) as exchange, \
+             mock.patch.object(idle.time, "sleep"), \
+             mock.patch.object(idle, "read_agent", return_value={"state":"idle","last_activity_ms":None}), \
+             mock.patch.object(idle, "stop_ssh_ingress", return_value=True), \
+             mock.patch.object(idle, "ssh_state", return_value="clear"):
+            self.assertTrue(idle.prepare_idle_stop(1000, 2000, False, snapshot=True))
+            self.assertEqual([c.args[0] for c in exchange.call_args_list],
+                             ["snapshot-freeze", "snapshot-freeze", "snapshot-freeze", "verify-frozen"])
+
+    def test_snapshot_initial_busy_does_not_release_other_freeze(self):
+        with mock.patch.object(idle, "exchange", return_value="busy") as exchange, \
+             mock.patch.object(idle, "stop_ssh_ingress") as stop:
+            self.assertFalse(idle.prepare_idle_stop(1000, 2000, False, snapshot=True))
+            exchange.assert_called_once_with("snapshot-freeze")
+            stop.assert_not_called()
+
+    def test_snapshot_drain_failure_releases_own_freeze(self):
+        with mock.patch.object(idle, "exchange", side_effect=["draining", "busy", "released"]) as exchange, \
+             mock.patch.object(idle.time, "sleep"), \
+             mock.patch.object(idle, "stop_ssh_ingress") as stop:
+            self.assertFalse(idle.prepare_idle_stop(1000, 2000, False, snapshot=True))
+            exchange.assert_called_with("release")
+            stop.assert_not_called()
+
+    def test_snapshot_budget_applies_only_to_fixed_session_with_browser(self):
+        import tempfile
+        for enabled, hostname, has_profile, expected in [
+            ("1","session-ubuntu",True,"snapshot"),
+            ("1","temporary",True,"deadline"),
+            ("0","session-ubuntu",True,"deadline"),
+            ("1","session-ubuntu",False,"deadline"),
+        ]:
+            with self.subTest(enabled=enabled, hostname=hostname, has_profile=has_profile), tempfile.TemporaryDirectory() as root:
+                if has_profile:
+                    (Path(root)/"session-rca"/"browser-data"/"browser-profile").mkdir(parents=True)
+                clock = Clock(1000)
+                with mock.patch.dict(os.environ, {"RUNNER_TEMP":root, "SESSION_BROWSER_CACHE_READY":enabled,
+                                "SESSION_TAILSCALE_HOSTNAME":hostname, "SESSION_IDLE_MINUTES":"30"}), \
+                     mock.patch.object(idle.time,"time",clock.time), mock.patch.object(idle.time,"sleep",clock.sleep), \
+                     mock.patch.object(idle,"known_bootstrap_failure",return_value=False), \
+                     mock.patch.object(idle,"read_agent",return_value={"state":"busy","last_activity_ms":1000000}), \
+                     mock.patch.object(idle,"ssh_state",return_value="clear"), \
+                     mock.patch.object(idle,"prepare_idle_stop",return_value=True) as stopping:
+                    self.assertEqual(idle.hold_until(1120,1000000),expected)
+                    if expected == "snapshot":
+                        stopping.assert_called_once_with(1000000,1060000,False,snapshot=True)
+                    else:
+                        stopping.assert_not_called()
     def test_ssh_session_classification_including_no_tty_and_unauthenticated(self):
         import getpass
         user=getpass.getuser()

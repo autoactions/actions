@@ -80,6 +80,32 @@ jobs:
         run: python3 .github/scripts/session_action.py start
       - name: Claim approved physical GitHub Run
         run: python3 .github/scripts/session_action.py claim
+      - name: Prepare fixed Ubuntu browser Cache
+        id: browser_cache
+        if: ${{ inputs.session_mode == 'fixed' }}
+        continue-on-error: true
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          SESSION_BROWSER_CACHE_KEY: ${{ secrets.SESSION_BROWSER_CACHE_KEY }}
+        run: python3 .github/scripts/session_browser_cache.py prepare
+      - name: Restore encrypted browser Cache
+        id: browser_cache_download
+        if: ${{ steps.browser_cache.outputs.enabled == '1' }}
+        continue-on-error: true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/session-browser-cache/profile.enc
+          key: ${{ steps.browser_cache.outputs.key }}
+          restore-keys: ${{ steps.browser_cache.outputs.prefix }}
+      - name: Authenticate and restore private browser Profile
+        id: browser_cache_restore
+        if: ${{ steps.browser_cache.outputs.enabled == '1' }}
+        continue-on-error: true
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          SESSION_BROWSER_CACHE_KEY: ${{ secrets.SESSION_BROWSER_CACHE_KEY }}
+          CACHE_RESTORE_OUTCOME: ${{ steps.browser_cache_download.outcome }}
+        run: python3 .github/scripts/session_browser_cache.py restore
       - name: Join private Tailnet (ephemeral OIDC identity)
         id: tailnet_join
         uses: tailscale/github-action@99a8333667fff04fdd6cffb46dfd409f8329a7bf
@@ -127,10 +153,29 @@ jobs:
           SESSION_RCA_RELEASE_TOKEN: ${{ inputs.session_agent != 'rust-candidate' && github.token || '' }}
         run: python3 .github/scripts/session_rca.py
       - name: Hold until selected lifetime or GitHub cancellation
+        id: session_hold
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
           SESSION_RCA_OUTCOME: ${{ steps.rca_bootstrap.outcome }}
+          SESSION_BROWSER_CACHE_READY: ${{ steps.browser_cache_restore.outputs.can_save }}
         run: python3 .github/scripts/session_action.py hold
+      - name: Seal normally closed browser Profile
+        id: browser_cache_seal
+        if: ${{ success() && steps.browser_cache_restore.outputs.can_save == '1' && steps.session_hold.outputs.browser_snapshot == '1' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          SESSION_BROWSER_CACHE_KEY: ${{ secrets.SESSION_BROWSER_CACHE_KEY }}
+        run: python3 .github/scripts/session_browser_cache.py save
+      - name: Save encrypted browser Cache
+        if: ${{ success() && steps.browser_cache_seal.outputs.saved == '1' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/session-browser-cache/profile.enc
+          key: ${{ steps.browser_cache.outputs.key }}
       - name: Remove optional Ubuntu CLI credentials
         if: always()
         continue-on-error: true
