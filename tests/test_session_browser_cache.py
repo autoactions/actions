@@ -27,6 +27,7 @@ class BrowserCacheTests(unittest.TestCase):
         self.scope = cache.namespace("autoactions/github-actions", "chrome")
         self.files = {
             "Local State": b"config",
+            "Last Version": b"158.0.8127.36",
             "Default/Network/Cookies": b"synthetic-cookie",
             "Default/Local Storage/leveldb/marker": b"synthetic-storage",
             "Default/IndexedDB/marker": b"synthetic-indexeddb",
@@ -56,7 +57,8 @@ class BrowserCacheTests(unittest.TestCase):
             _, root, storage = cache.session_paths()
             encrypted = storage / "profile.enc"
             cache.save_closed_profile(self.profile, encrypted, self.scope, "122-1")
-            cache.session_cache("restore")
+            with patch.object(cache, "chrome_version", return_value=(158, 0, 8127, 36)):
+                cache.session_cache("restore")
             self.assertIn("can_save=1", output.read_text())
             profile = root / "browser-profile"
             self.assertFalse(encrypted.exists())
@@ -77,6 +79,46 @@ class BrowserCacheTests(unittest.TestCase):
                 cache.session_cache("save")
                 self.assertTrue(encrypted.exists())
                 self.assertIn("saved=1", output.read_text())
+
+    def test_chrome_uses_same_namespace_and_requires_actual_stop(self):
+        from unittest.mock import patch
+        output = self.root / "output"
+        env = {"RUNNER_TEMP": str(self.root), "GITHUB_OUTPUT": str(output),
+               "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
+               "GITHUB_WORKFLOW": "chrome", "GITHUB_REPOSITORY": "autoactions/github-actions",
+               "ATTEMPT_ID": "fixture", "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1",
+               "CACHE_RESTORE_OUTCOME": "success"}
+        with patch.dict(os.environ, env), patch.object(cache, "chrome_version", return_value=(158, 0, 8127, 36)):
+            cache.session_cache("prepare")
+            self.assertIn("prefix=rca-fixed-ubuntu-chrome-aead1-", output.read_text())
+            _, root, storage = cache.session_paths()
+            encrypted = storage / "profile.enc"
+            cache.save_closed_profile(self.profile, encrypted, self.scope, "122-1")
+            cache.session_cache("restore")
+            self.assertEqual((root / "browser-profile/Local State").read_bytes(), b"config")
+            marker = root / "browser-profile.clean-close"
+            marker.write_bytes(b"closed\n")
+            marker.chmod(0o600)
+            for container_absent,tunnel_stopped in ((False,True),(True,False)):
+                with patch("chrome_profile_session.container_absent", return_value=container_absent), \
+                     patch("chrome_profile_session.tunnel_stopped", return_value=tunnel_stopped):
+                    cache.session_cache("save")
+                    self.assertFalse(encrypted.exists())
+            with patch("chrome_profile_session.container_absent", return_value=True), \
+                 patch("chrome_profile_session.tunnel_stopped", return_value=True):
+                cache.session_cache("save")
+                self.assertTrue(encrypted.exists())
+                self.assertIn("saved=1", output.read_text())
+
+    def test_newer_profile_is_not_published_or_overwritten(self):
+        self.save()
+        before = self.destination.read_bytes()
+        target = self.root / "recovered"
+        with patch.object(cache, "chrome_version", return_value=(157, 0, 0, 0)):
+            with self.assertRaises(ValueError):
+                cache.restore_profile(self.destination, target, self.scope, cache.validate_browser_version)
+        self.assertFalse(target.exists())
+        self.assertEqual(self.destination.read_bytes(), before)
 
     def test_failed_cache_download_never_enables_save(self):
         output = self.root / "output"

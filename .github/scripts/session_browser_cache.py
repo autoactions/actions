@@ -5,6 +5,7 @@ Chrome and verify cleanup. A successful archive is not proof of that boundary.
 Cache callers store only the final authenticated ciphertext file.
 """
 import os
+import re
 from pathlib import Path
 import stat
 import subprocess
@@ -115,7 +116,7 @@ def validate_archive(archive):
         raise ValueError("missing profile archive root")
 
 
-def restore_profile(source, destination, scope):
+def restore_profile(source, destination, scope, validate_profile=None):
     """Authenticate first, validate the complete tar, then publish one directory."""
     source, destination = Path(source), Path(destination)
     key()
@@ -138,6 +139,8 @@ def restore_profile(source, destination, scope):
         recovered = work / "profile"
         recovered.chmod(0o700)
         private_directory(recovered)
+        if validate_profile is not None:
+            validate_profile(recovered)
         if os.path.lexists(destination):
             raise FileExistsError("profile destination appeared")
         recovered.rename(destination)
@@ -159,11 +162,28 @@ def session_paths():
     return identity, root, storage
 
 
+def chrome_version():
+    text = subprocess.check_output(["/usr/bin/google-chrome", "--version"], text=True, timeout=10)
+    match = re.fullmatch(r"Google Chrome ([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)\s*", text)
+    if not match:
+        raise ValueError("unknown Chrome version")
+    return tuple(map(int, match[1].split(".")))
+
+
+def validate_browser_version(profile):
+    version = (Path(profile) / "Last Version").read_text(encoding="ascii").strip()
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise ValueError("unknown cached Chrome version")
+    if chrome_version() < tuple(map(int, version.split("."))):
+        raise ValueError("cached Chrome version newer than Runner")
+
+
 def session_cache(mode):
     import hashlib
     from session_idle import reviewed_runner, exchange, read_agent, ssh_state
-    if not reviewed_runner() or os.getenv("SESSION_TAILSCALE_HOSTNAME") != "session-ubuntu":
-        raise ValueError("invalid fixed Ubuntu Session")
+    chrome = reviewed_runner("chrome")
+    if not chrome and (not reviewed_runner() or os.getenv("SESSION_TAILSCALE_HOSTNAME") != "session-ubuntu"):
+        raise ValueError("invalid shared browser Session")
     identity, root, storage = session_paths()
     profile = root / "browser-profile"
     encrypted = storage / "profile.enc"
@@ -190,7 +210,7 @@ def session_cache(mode):
             directory.mkdir(mode=0o700, exist_ok=True)
             private_directory(directory)
         private_directory(storage)
-        state = restore_profile(encrypted, profile, scope)
+        state = restore_profile(encrypted, profile, scope, validate_browser_version)
         if state == "restored":
             encrypted.unlink()
         print("Browser Cache:", state)
@@ -198,10 +218,16 @@ def session_cache(mode):
     elif mode == "save":
         # Hold has stopped SSH ingress and frozen RCA. Recheck at the actual
         # archive boundary; a missing lock by itself never authorizes save.
-        fresh = read_agent()
-        if not fresh or fresh["state"] != "idle" or exchange("verify-frozen") != "ready" or ssh_state(final=True) != "clear":
-            print("::warning::Browser Cache snapshot skipped: stop fence not confirmed")
-            return
+        if chrome:
+            from chrome_profile_session import container_absent, tunnel_stopped
+            if not container_absent() or not tunnel_stopped():
+                print("::warning::Browser Cache snapshot skipped: GUI stop fence not confirmed")
+                return
+        else:
+            fresh = read_agent()
+            if not fresh or fresh["state"] != "idle" or exchange("verify-frozen") != "ready" or ssh_state(final=True) != "clear":
+                print("::warning::Browser Cache snapshot skipped: stop fence not confirmed")
+                return
         if not profile.is_dir():
             return
         marker = profile.with_suffix(".clean-close")

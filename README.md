@@ -18,3 +18,18 @@ If the optional RCA bootstrap fails, the Session remains available over SSH/RDP;
 inspect the bootstrap step's `phase` and safe `reason` code (including HTTP
 status/rate limit and Release validation failures). It does not print raw
 exceptions, URLs, response bodies or credentials.
+
+### Shared Chrome Profile (Spec #1119)
+
+Fixed Ubuntu and Chrome Sessions alternate access to the same encrypted
+browser Profile. Both use the existing Runner Chrome, the fixed Ubuntu Cache
+namespace and key, and the existing physical Session admission fence.
+A newer or unrecognized cached Profile is not opened by an older browser;
+an unsuccessful restore must not replace the previous snapshot.
+
+In Chrome's existing desktop menu, **Save and end Session** requests normal
+completion. Closing and reopening a browser window does not end the Session.
+Wait for the physical Run (including Cache save) to finish before starting
+Ubuntu. The existing cancellation path is emergency termination, not a
+guarantee of a new snapshot. Cache misses and failed saves do not guarantee
+login persistence. No extra tunnel, persistent service or key is introduced.
