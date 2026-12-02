@@ -265,7 +265,7 @@ def hold():
                 print("Ubuntu Session confirmed idle or drained; normal cleanup follows")
                 return
     while time.time() < end:
-        if os.getenv("GITHUB_WORKFLOW") == "chrome":
+        if os.getenv("GITHUB_WORKFLOW") == "chrome" and os.getenv("SESSION_BROWSER_PROFILE_MODE") == "shared":
             from chrome_profile_session import finish_requested
             if finish_requested():
                 print("Owner requested normal Chrome Session finish; cleanup follows")

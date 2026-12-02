@@ -80,12 +80,27 @@ class BrowserCacheTests(unittest.TestCase):
                 self.assertTrue(encrypted.exists())
                 self.assertIn("saved=1", output.read_text())
 
+    def test_independent_chrome_cannot_access_shared_cache(self):
+        from unittest.mock import patch
+        env = {"RUNNER_TEMP": str(self.root), "GITHUB_OUTPUT": str(self.root / "output"),
+               "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
+               "GITHUB_WORKFLOW": "chrome", "GITHUB_REPOSITORY": "autoactions/github-actions",
+               "ATTEMPT_ID": "fixture", "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1"}
+        with patch.dict(os.environ, env):
+            for mode in ("independent", "unknown", ""):
+                with patch.dict(os.environ, {"SESSION_BROWSER_PROFILE_MODE": mode}):
+                    for operation in ("prepare", "restore", "save"):
+                        with self.assertRaises(ValueError):
+                            cache.session_cache(operation)
+            self.assertFalse((self.root / "session-browser-cache").exists())
+            self.assertFalse((self.root / "session-rca").exists())
+
     def test_chrome_uses_same_namespace_and_requires_actual_stop(self):
         from unittest.mock import patch
         output = self.root / "output"
         env = {"RUNNER_TEMP": str(self.root), "GITHUB_OUTPUT": str(output),
                "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
-               "GITHUB_WORKFLOW": "chrome", "GITHUB_REPOSITORY": "autoactions/github-actions",
+               "GITHUB_WORKFLOW": "chrome", "SESSION_BROWSER_PROFILE_MODE": "shared", "GITHUB_REPOSITORY": "autoactions/github-actions",
                "ATTEMPT_ID": "fixture", "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1",
                "CACHE_RESTORE_OUTCOME": "success"}
         with patch.dict(os.environ, env), patch.object(cache, "chrome_version", return_value=(158, 0, 8127, 36)):

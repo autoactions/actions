@@ -21,13 +21,17 @@ exceptions, URLs, response bodies or credentials.
 
 ### Shared Chrome Profile (Spec #1119)
 
-Fixed Ubuntu and Chrome Sessions alternate access to the same encrypted
-browser Profile. Both use the existing Runner Chrome, the fixed Ubuntu Cache
-namespace and key, and the existing physical Session admission fence.
+Chrome Session defaults to an independent browser using its original pinned
+image and disposable /config. It does not read or write the shared Cache
+and may run concurrently with Ubuntu. Choose profile_mode=shared only for
+human login/CAPTCHA handoff to the fixed Ubuntu browser. Shared Chrome and
+Ubuntu alternate access to the same encrypted browser Profile using the
+existing Runner Chrome, Cache namespace and key. Both Chrome modes remain
+one physical Chrome singleton; the global four-slot quota is unchanged.
 A newer or unrecognized cached Profile is not opened by an older browser;
 an unsuccessful restore must not replace the previous snapshot.
 
-In Chrome's existing desktop menu, **Save and end Session** requests normal
+In shared Chrome's existing desktop menu, **Save and end Session** requests normal
 completion. Closing and reopening a browser window does not end the Session.
 Wait for the physical Run (including Cache save) to finish before starting
 Ubuntu. The existing cancellation path is emergency termination, not a

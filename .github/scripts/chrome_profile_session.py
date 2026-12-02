@@ -69,6 +69,8 @@ def stop_tunnel():
 
 
 def profile_path():
+    if os.getenv("SESSION_BROWSER_PROFILE_MODE") != "shared":
+        raise ValueError("shared Profile was not selected")
     identity, root, _ = session_paths()
     for path in (identity, root):
         path.mkdir(mode=0o700, exist_ok=True)
@@ -92,6 +94,8 @@ def prepare():
 
 
 def menu(image):
+    if os.getenv("SESSION_BROWSER_PROFILE_MODE") != "shared":
+        raise ValueError("shared Profile was not selected")
     config = Path(os.environ["RUNNER_TEMP"]) / "chrome-config"
     private_directory(config)
     # Preserve the existing image's menus; only the Chrome entry changes.
@@ -197,6 +201,8 @@ if browsers() or os.path.lexists(profile / "SingletonLock"):
 
 
 def probe(mode):
+    if os.getenv("SESSION_BROWSER_PROFILE_MODE") != "shared":
+        raise ValueError("shared Profile was not selected")
     version = ".".join(map(str, chrome_version()))
     docker("exec", "-i", CONTAINER, "/lsiopy/bin/python3", "-", mode, version,
            input=CONTAINER_PROBE, text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -215,6 +221,8 @@ def ready():
 
 
 def close():
+    if os.getenv("SESSION_BROWSER_PROFILE_MODE") != "shared":
+        raise ValueError("shared Profile was not selected")
     print("Chrome Session: closing GUI ingress", flush=True)
     stop_tunnel()
     if container_absent():
