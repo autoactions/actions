@@ -265,6 +265,11 @@ def hold():
                 print("Ubuntu Session confirmed idle or drained; normal cleanup follows")
                 return
     while time.time() < end:
+        if os.getenv("GITHUB_WORKFLOW") == "chrome":
+            from chrome_profile_session import finish_requested
+            if finish_requested():
+                print("Owner requested normal Chrome Session finish; cleanup follows")
+                return
         time.sleep(min(10, max(0, end - time.time())))
     print("Session lifetime reached; shutting down")
 

@@ -4,7 +4,10 @@ set -euo pipefail
 # its only externally accessible authentication boundary.
 # Reuse the original tsvc web-accessible Chrome image, pinned by immutable digest.
 startup_started=$SECONDS
-mkdir -p "$RUNNER_TEMP/chrome-config"
+config="$RUNNER_TEMP/chrome-config"
+profile="$RUNNER_TEMP/session-rca/browser-data/browser-profile"
+python3 .github/scripts/chrome_profile_session.py prepare
+
 image='lscr.io/linuxserver/chrome@sha256:49a019a04b8d38422609d3c586636293417f61886704d516b7d5233cb4bd0b12'
 image_started=$SECONDS
 # Respect the digest-pinned local image; do not contact the registry if cached.
@@ -23,12 +26,19 @@ if ! docker image inspect "$image" >/dev/null 2>&1; then
 fi
 printf 'Chrome pinned image acquisition: %ds
 ' "$((SECONDS - image_started))"
+# Keep the standard desktop menu and autostart on the same launch command.
+python3 .github/scripts/chrome_profile_session.py menu "$image"
 gui_started=$SECONDS
 docker run --detach --rm --name session-chrome \
   --publish 127.0.0.1:3000:3000 \
   --shm-size 1g \
   --env 'START_DOCKER=false' \
-  --mount "type=bind,source=$RUNNER_TEMP/chrome-config,target=/config" \
+  --env 'RESTART_APP=false' \
+  --env "PUID=$(id -u)" --env "PGID=$(id -g)" \
+  --env 'CHROME_CLI=--user-data-dir=/shared-profile --remote-debugging-port=0 --remote-debugging-address=127.0.0.1 about:blank' \
+  --mount "type=bind,source=$config,target=/config" \
+  --mount "type=bind,source=$profile,target=/shared-profile" \
+  --mount 'type=bind,source=/opt/google/chrome,target=/opt/google/chrome,readonly' \
   "$image" >/dev/null
 
 # Confirm the local GUI is reachable. No remote access exists until the
@@ -43,6 +53,7 @@ for _ in $(seq 1 90); do
   sleep 2
 done
 test "$ready" = true
+python3 .github/scripts/chrome_profile_session.py ready
 printf 'Chrome GUI and local HTTP readiness: %ds
 ' "$((SECONDS - gui_started))"
 printf 'Chrome total local startup: %ds
