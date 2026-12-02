@@ -26,8 +26,10 @@ image and disposable /config. It does not read or write the shared Cache
 and may run concurrently with Ubuntu. Choose profile_mode=shared only for
 human login/CAPTCHA handoff to the fixed Ubuntu browser. Shared Chrome and
 Ubuntu alternate access to the same encrypted browser Profile using the
-existing Runner Chrome, Cache namespace and key. Both Chrome modes remain
-one physical Chrome singleton; the global four-slot quota is unchanged.
+existing Runner Chrome, Cache namespace and key. Ordinary Chrome and shared
+Chrome can coexist: the latter uses the generic global shared Session
+singleton, currently consumed only by Chrome. All Sessions still share the
+same four physical slots.
 A newer or unrecognized cached Profile is not opened by an older browser;
 an unsuccessful restore must not replace the previous snapshot.
 
