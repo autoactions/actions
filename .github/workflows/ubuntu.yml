@@ -150,7 +150,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "$(fc-list :lang=zh family)" ]]; then
-            timeout 90s sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq fonts-noto-cjk
+            timeout 100s sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o Acquire::Retries=0 install -y --no-install-recommends fonts-noto-cjk
           fi
           test -n "$(fc-list :lang=zh family)"
       - name: Signed Ready after private SSH is configured
