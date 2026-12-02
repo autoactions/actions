@@ -181,7 +181,7 @@ def validate_browser_version(profile):
 def session_cache(mode):
     import hashlib
     from session_idle import reviewed_runner, exchange, read_agent, ssh_state
-    chrome = reviewed_runner("chrome")
+    chrome = reviewed_runner("chrome") and os.getenv("SESSION_BROWSER_PROFILE_MODE") == "shared"
     if not chrome and (not reviewed_runner() or os.getenv("SESSION_TAILSCALE_HOSTNAME") != "session-ubuntu"):
         raise ValueError("invalid shared browser Session")
     identity, root, storage = session_paths()

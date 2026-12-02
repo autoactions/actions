@@ -5,8 +5,12 @@ set -euo pipefail
 # Reuse the original tsvc web-accessible Chrome image, pinned by immutable digest.
 startup_started=$SECONDS
 config="$RUNNER_TEMP/chrome-config"
-profile="$RUNNER_TEMP/session-rca/browser-data/browser-profile"
-python3 .github/scripts/chrome_profile_session.py prepare
+mode="${SESSION_BROWSER_PROFILE_MODE:-independent}"
+case "$mode" in
+  independent) mkdir -p "$config" ;;
+  shared) python3 .github/scripts/chrome_profile_session.py prepare ;;
+  *) echo 'Invalid Chrome Profile mode' >&2; exit 1 ;;
+esac
 
 image='lscr.io/linuxserver/chrome@sha256:49a019a04b8d38422609d3c586636293417f61886704d516b7d5233cb4bd0b12'
 image_started=$SECONDS
@@ -26,19 +30,26 @@ if ! docker image inspect "$image" >/dev/null 2>&1; then
 fi
 printf 'Chrome pinned image acquisition: %ds
 ' "$((SECONDS - image_started))"
-# Keep the standard desktop menu and autostart on the same launch command.
-python3 .github/scripts/chrome_profile_session.py menu "$image"
+shared_args=()
+if [[ "$mode" == shared ]]; then
+  # Shared startup uses the existing verified menu, host Chrome and private CDP.
+  python3 .github/scripts/chrome_profile_session.py menu "$image"
+  profile="$RUNNER_TEMP/session-rca/browser-data/browser-profile"
+  shared_args=(
+    --env 'RESTART_APP=false'
+    --env "PUID=$(id -u)" --env "PGID=$(id -g)"
+    --env 'CHROME_CLI=--user-data-dir=/shared-profile --remote-debugging-port=0 --remote-debugging-address=127.0.0.1 about:blank'
+    --mount "type=bind,source=$profile,target=/shared-profile"
+    --mount 'type=bind,source=/opt/google/chrome,target=/opt/google/chrome,readonly'
+  )
+fi
 gui_started=$SECONDS
 docker run --detach --rm --name session-chrome \
   --publish 127.0.0.1:3000:3000 \
   --shm-size 1g \
   --env 'START_DOCKER=false' \
-  --env 'RESTART_APP=false' \
-  --env "PUID=$(id -u)" --env "PGID=$(id -g)" \
-  --env 'CHROME_CLI=--user-data-dir=/shared-profile --remote-debugging-port=0 --remote-debugging-address=127.0.0.1 about:blank' \
   --mount "type=bind,source=$config,target=/config" \
-  --mount "type=bind,source=$profile,target=/shared-profile" \
-  --mount 'type=bind,source=/opt/google/chrome,target=/opt/google/chrome,readonly' \
+  "${shared_args[@]}" \
   "$image" >/dev/null
 
 # Confirm the local GUI is reachable. No remote access exists until the
@@ -53,7 +64,9 @@ for _ in $(seq 1 90); do
   sleep 2
 done
 test "$ready" = true
-python3 .github/scripts/chrome_profile_session.py ready
+if [[ "$mode" == shared ]]; then
+  python3 .github/scripts/chrome_profile_session.py ready
+fi
 printf 'Chrome GUI and local HTTP readiness: %ds
 ' "$((SECONDS - gui_started))"
 printf 'Chrome total local startup: %ds
