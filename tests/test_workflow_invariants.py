@@ -90,6 +90,22 @@ class SessionWorkflowInvariants(unittest.TestCase):
         self.assertIn("continue-on-error: ${{ inputs.session_agent != 'rust-candidate' }}", windows)
         self.assertIn("inputs.session_agent == 'rust-candidate' && 12 || 2", windows)
 
+    def test_fixed_ubuntu_browser_fonts_before_ready(self):
+        ubuntu = (ROOT / ".github/workflows/ubuntu.yml").read_text()
+        start = ubuntu.index("      - name: Prepare Chinese fonts for fixed Ubuntu browser")
+        end = ubuntu.index("      - name: Signed Ready", start)
+        step = ubuntu[start:end]
+        self.assertLess(ubuntu.index("session_action.py claim"), start)
+        self.assertLess(end, ubuntu.index("Start optional reviewed Session RCA"))
+        self.assertIn("inputs.session_mode == 'fixed'", step)
+        self.assertIn("continue-on-error: true", step)
+        self.assertIn("timeout-minutes: 2", step)
+        self.assertIn("fc-list :lang=zh family", step)
+        self.assertIn("fonts-noto-cjk", step)
+        self.assertNotIn("secrets.", step)
+        for name in WORKFLOWS[1:]:
+            self.assertNotIn("fonts-noto-cjk", (ROOT / ".github/workflows" / (name + ".yml")).read_text())
+
     def test_release_token_is_scoped_to_rca_bootstrap(self):
         for name in ("ubuntu", "windows"):
             with self.subTest(workflow=name):
