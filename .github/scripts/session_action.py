@@ -256,8 +256,13 @@ def hold():
         ready = ready_timestamp()
         if reviewed_runner() and ready is not None:
             outcome = hold_until(end, ready * 1000)
-            if outcome == "idle":
-                print("Ubuntu Session confirmed idle; normal cleanup follows")
+            if outcome in ("idle", "snapshot"):
+                if os.getenv("SESSION_BROWSER_CACHE_READY") == "1":
+                    from session_idle import exchange, ssh_state
+                    if exchange("verify-frozen") == "ready" and ssh_state(final=True) == "clear":
+                        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                            output.write("browser_snapshot=1\n")
+                print("Ubuntu Session confirmed idle or drained; normal cleanup follows")
                 return
     while time.time() < end:
         time.sleep(min(10, max(0, end - time.time())))

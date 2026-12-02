@@ -41,6 +41,54 @@ class BrowserCacheTests(unittest.TestCase):
     def save(self):
         cache.save_closed_profile(self.profile, self.destination, self.scope, "123-1")
 
+    def test_fixed_session_restore_then_save_requires_current_stop_and_clean_marker(self):
+        from unittest.mock import patch
+        output = self.root / "output"
+        env = {"RUNNER_TEMP": str(self.root), "GITHUB_OUTPUT": str(output),
+               "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
+               "GITHUB_WORKFLOW": "ubuntu", "GITHUB_REPOSITORY": "autoactions/github-actions",
+               "ATTEMPT_ID": "11111111-1111-4111-8111-111111111111",
+               "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1",
+               "SESSION_TAILSCALE_HOSTNAME": "session-ubuntu", "CACHE_RESTORE_OUTCOME": "success"}
+        with patch.dict(os.environ, env):
+            cache.session_cache("prepare")
+            self.assertIn("enabled=1", output.read_text())
+            _, root, storage = cache.session_paths()
+            encrypted = storage / "profile.enc"
+            cache.save_closed_profile(self.profile, encrypted, self.scope, "122-1")
+            cache.session_cache("restore")
+            self.assertIn("can_save=1", output.read_text())
+            profile = root / "browser-profile"
+            self.assertFalse(encrypted.exists())
+            self.assertEqual((profile / "Local State").read_bytes(), b"config")
+            with patch("session_idle.read_agent", return_value={"state":"idle"}), \
+                 patch("session_idle.ssh_state", return_value="clear"), \
+                 patch("session_idle.exchange", return_value="busy"):
+                cache.session_cache("save")
+                self.assertFalse(encrypted.exists())
+            with patch("session_idle.read_agent", return_value={"state":"idle"}), \
+                 patch("session_idle.ssh_state", return_value="clear"), \
+                 patch("session_idle.exchange", return_value="ready"):
+                cache.session_cache("save")
+                self.assertFalse(encrypted.exists())
+                marker = profile.with_suffix(".clean-close")
+                marker.write_bytes(b"closed\n")
+                marker.chmod(0o600)
+                cache.session_cache("save")
+                self.assertTrue(encrypted.exists())
+                self.assertIn("saved=1", output.read_text())
+
+    def test_failed_cache_download_never_enables_save(self):
+        output = self.root / "output"
+        with patch.dict(os.environ, {"RUNNER_TEMP": str(self.root), "GITHUB_OUTPUT": str(output),
+                "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
+                "GITHUB_WORKFLOW": "ubuntu", "GITHUB_REPOSITORY": "autoactions/github-actions",
+                "ATTEMPT_ID": "fixture", "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1",
+                "SESSION_TAILSCALE_HOSTNAME": "session-ubuntu", "CACHE_RESTORE_OUTCOME": "failure"}):
+            cache.session_cache("restore")
+            self.assertFalse(output.exists())
+            self.assertFalse((self.root / "session-rca").exists())
+
     def test_roundtrip_and_immutable_snapshot(self):
         self.save()
         before = self.destination.read_bytes()

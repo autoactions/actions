@@ -142,3 +142,91 @@ def restore_profile(source, destination, scope):
             raise FileExistsError("profile destination appeared")
         recovered.rename(destination)
     return "restored"
+
+
+def output(name, value):
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
+        stream.write(f"{name}={value}\n")
+
+
+def session_paths():
+    temp = Path(os.environ["RUNNER_TEMP"])
+    if not temp.is_absolute():
+        raise ValueError("invalid runner directory")
+    identity = temp / "session-rca"
+    root = identity / "browser-data"
+    storage = temp / "session-browser-cache"
+    return identity, root, storage
+
+
+def session_cache(mode):
+    import hashlib
+    from session_idle import reviewed_runner, exchange, read_agent, ssh_state
+    if not reviewed_runner() or os.getenv("SESSION_TAILSCALE_HOSTNAME") != "session-ubuntu":
+        raise ValueError("invalid fixed Ubuntu Session")
+    identity, root, storage = session_paths()
+    profile = root / "browser-profile"
+    encrypted = storage / "profile.enc"
+    scope = namespace(os.environ["GITHUB_REPOSITORY"], "chrome")
+    generation = os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"]
+    if mode == "prepare":
+        try:
+            material = key()
+        except ValueError:
+            print("::warning::Browser Cache unavailable: missing or invalid key")
+            output("enabled", "0")
+            return
+        storage.mkdir(mode=0o700, exist_ok=False)
+        epoch = hashlib.sha256(bytes.fromhex(material)).hexdigest()[:32]
+        prefix = f"rca-fixed-ubuntu-chrome-aead1-{epoch}-"
+        output("prefix", prefix)
+        output("key", prefix + generation)
+        output("enabled", "1")
+    elif mode == "restore":
+        if os.getenv("CACHE_RESTORE_OUTCOME") != "success":
+            print("::warning::Browser Cache restore action failed; preserving previous snapshot")
+            return
+        for directory in (identity, root):
+            directory.mkdir(mode=0o700, exist_ok=True)
+            private_directory(directory)
+        private_directory(storage)
+        state = restore_profile(encrypted, profile, scope)
+        if state == "restored":
+            encrypted.unlink()
+        print("Browser Cache:", state)
+        output("can_save", "1")
+    elif mode == "save":
+        # Hold has stopped SSH ingress and frozen RCA. Recheck at the actual
+        # archive boundary; a missing lock by itself never authorizes save.
+        fresh = read_agent()
+        if not fresh or fresh["state"] != "idle" or exchange("verify-frozen") != "ready" or ssh_state(final=True) != "clear":
+            print("::warning::Browser Cache snapshot skipped: stop fence not confirmed")
+            return
+        if not profile.is_dir():
+            return
+        marker = profile.with_suffix(".clean-close")
+        try:
+            info = marker.lstat()
+        except FileNotFoundError:
+            print("::warning::Browser Cache snapshot skipped: normal close not confirmed")
+            return
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1
+                or info.st_size != 7 or marker.read_bytes() != b"closed\n"):
+            raise ValueError("invalid close evidence")
+        save_closed_profile(profile, encrypted, scope, generation)
+        output("saved", "1")
+    else:
+        raise ValueError("invalid operation")
+
+
+if __name__ == "__main__":
+    import sys
+    try:
+        if len(sys.argv) != 2:
+            raise ValueError("invalid operation")
+        session_cache(sys.argv[1])
+    except (OSError, ValueError, subprocess.SubprocessError, tarfile.TarError):
+        # No path names, Profile contents, command arguments or keys in logs.
+        print("::warning::Browser Cache operation failed; previous snapshot preserved")
+        sys.exit(1)

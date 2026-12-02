@@ -55,7 +55,7 @@ def control_path():
 def exchange(command):
     """Bounded private IPC. Invalid/absent replies never imply idle."""
     location = control_path()
-    if not location or command not in ("idle-status", "idle-freeze", "release"):
+    if not location or command not in ("idle-status", "idle-freeze", "snapshot-freeze", "verify-frozen", "release"):
         return None
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
@@ -193,7 +193,7 @@ class IdleRecoveryError(RuntimeError):
     """An aborted idle stop did not restore a required ingress."""
 
 
-def prepare_idle_stop(ready_ms, now_ms, known_failure):
+def prepare_idle_stop(ready_ms, now_ms, known_failure, *, snapshot=False):
     """Freeze RCA admissions, stop SSH ingress, then validate both again."""
     idle_ms = idle_timeout_ms()
     freeze_attempted = False
@@ -204,14 +204,21 @@ def prepare_idle_stop(ready_ms, now_ms, known_failure):
             # The private Session control owner is this Hold. A lost reply
             # does not prove that the freeze was never applied.
             freeze_attempted = True
-            reply = exchange("idle-freeze")
+            reply = exchange("snapshot-freeze" if snapshot else "idle-freeze")
             if reply == "busy":
                 freeze_attempted = False
+            if snapshot and reply == "draining":
+                deadline = time.monotonic() + 10
+                # The native executor may be completing Browser.close while
+                # a poll times out. A lost poll does not undo our freeze.
+                while reply in ("draining", None) and time.monotonic() < deadline:
+                    time.sleep(0.2)
+                    reply = exchange("snapshot-freeze")
             if reply != "ready":
                 return False
             fresh = read_agent()
             if (not fresh or fresh["state"] != "idle"
-                    or now_ms - max(ready_ms, fresh["last_activity_ms"] or ready_ms) < idle_ms):
+                    or (not snapshot and now_ms - max(ready_ms, fresh["last_activity_ms"] or ready_ms) < idle_ms)):
                 return False
         ssh_touched = True  # Restore even after a partially successful stop.
         if not stop_ssh_ingress() or ssh_state(final=True) != "clear":
@@ -219,8 +226,9 @@ def prepare_idle_stop(ready_ms, now_ms, known_failure):
         if not known_failure:
             fresh = read_agent()
             if (not fresh or fresh["state"] != "idle"
-                    or int(time.time() * 1000) -
-                    max(ready_ms, fresh["last_activity_ms"] or ready_ms) < idle_ms):
+                    or (not snapshot and int(time.time() * 1000) -
+                    max(ready_ms, fresh["last_activity_ms"] or ready_ms) < idle_ms)
+                    or (snapshot and exchange("verify-frozen") != "ready")):
                 return False
         success = True
         return True
@@ -252,16 +260,31 @@ def hold_until(end_sec, ready_ms):
     idle_ms = idle_timeout_ms()
     failed = known_bootstrap_failure()
     last_busy_ms = ready_ms
+    snapshot_attempted = False
     while time.time() < end_sec:
         now_ms = int(time.time() * 1000)
         agent = {"state": "idle", "last_activity_ms": None} if failed else read_agent()
         ssh = ssh_state()
+        # Reserve a bounded portion of the existing hard lifetime for a
+        # normal close and save. Never cut short active Shell/SSH/MCP work.
+        snapshot_due = (not snapshot_attempted and not failed and agent is not None and ssh == "clear"
+                and os.getenv("SESSION_BROWSER_CACHE_READY") == "1"
+                and os.getenv("SESSION_TAILSCALE_HOSTNAME") == "session-ubuntu"
+                and 20 <= end_sec - time.time() <= 60
+                and (Path(os.environ["RUNNER_TEMP"]) / "session-rca" / "browser-data" / "browser-profile").is_dir())
         if agent is None or agent["state"] != "idle" or ssh != "clear":
             last_busy_ms = now_ms
-        elif now_ms - max(ready_ms, last_busy_ms, agent["last_activity_ms"] or ready_ms) >= idle_ms:
+        idle_due = (agent is not None and agent["state"] == "idle" and ssh == "clear"
+                    and now_ms - max(ready_ms, last_busy_ms, agent["last_activity_ms"] or ready_ms) >= idle_ms)
+        if idle_due or snapshot_due:
             try:
-                if prepare_idle_stop(max(ready_ms, last_busy_ms), now_ms, failed):
-                    return "idle"
+                if idle_due:
+                    if prepare_idle_stop(max(ready_ms, last_busy_ms), now_ms, failed):
+                        return "idle"
+                else:
+                    snapshot_attempted = True
+                    if prepare_idle_stop(ready_ms, now_ms, False, snapshot=True):
+                        return "snapshot"
             except UnsafeSshIngressError as error:
                 # Security boundary takes precedence over the remaining lifetime.
                 print(f"::error::{error}; normal job cleanup follows", flush=True)
