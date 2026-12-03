@@ -63,6 +63,11 @@ class BrowserCacheTests(unittest.TestCase):
             profile = root / "browser-profile"
             self.assertFalse(encrypted.exists())
             self.assertEqual((profile / "Local State").read_bytes(), b"config")
+            marker = profile.with_suffix(".clean-close")
+            self.assertEqual(marker.read_bytes(), b"closed\n")
+            self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
+            # Any newly admitted writer invalidates restored clean evidence.
+            marker.unlink()
             with patch("session_idle.read_agent", return_value={"state":"idle"}), \
                  patch("session_idle.ssh_state", return_value="clear"), \
                  patch("session_idle.exchange", return_value="busy"):
@@ -76,10 +81,10 @@ class BrowserCacheTests(unittest.TestCase):
                 marker = profile.with_suffix(".clean-close")
                 marker.write_bytes(b"closed\n")
                 marker.chmod(0o600)
-                with patch("ubuntu_browser_gui.Display.status", return_value={"state":"ready"}):
+                with patch("ubuntu_browser_gui.ManualBrowser.status", return_value={"state":"ready"}):
                     cache.session_cache("save")
                     self.assertFalse(encrypted.exists())
-                with patch("ubuntu_browser_gui.Display.status", return_value={"state":"absent"}):
+                with patch("ubuntu_browser_gui.ManualBrowser.status", return_value={"state":"absent"}):
                     cache.session_cache("save")
                 self.assertTrue(encrypted.exists())
                 self.assertIn("saved=1", output.read_text())

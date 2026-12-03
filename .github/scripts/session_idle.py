@@ -213,11 +213,13 @@ def gui_operation(command):
 
 def close_browser_access():
     reply = exchange("browser-close")
-    deadline = time.monotonic() + 10
+    # A normal manual close also drains GUI and physically removes its container.
+    deadline = time.monotonic() + 40
     while reply in ("closing", "starting", None) and time.monotonic() < deadline:
         time.sleep(.2)
         reply = exchange("browser-status")
-    return reply in ("closed", "failed")
+    # A failed ingress/close receipt alone is not evidence of normal browser shutdown.
+    return reply == "closed"
 
 
 class IdleRecoveryError(RuntimeError):

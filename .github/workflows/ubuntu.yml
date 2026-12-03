@@ -159,7 +159,7 @@ jobs:
           test -n "$(fc-list :lang=zh family)"
       - name: Signed Ready after private SSH is configured
         run: python3 .github/scripts/session_action.py ready
-      - name: Stage fixed Ubuntu browser display helper
+      - name: Stage fixed Ubuntu manual browser helper
         if: ${{ inputs.session_mode == 'fixed' }}
         continue-on-error: true
         shell: bash
@@ -203,7 +203,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/session-browser-cache/profile.enc
           key: ${{ steps.browser_cache.outputs.key }}
-      - name: Stop fixed Ubuntu browser display
+      - name: Clean up fixed Ubuntu manual browser
         if: ${{ always() && inputs.session_mode == 'fixed' }}
         continue-on-error: true
         timeout-minutes: 1

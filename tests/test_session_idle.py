@@ -19,6 +19,13 @@ class Clock:
 
 @unittest.skipUnless(sys.platform == "linux", "Ubuntu Runner idle policy only")
 class SessionIdleTests(unittest.TestCase):
+    def setUp(self):
+        # A real fixed Runner may execute these contract tests. Never inherit
+        # its actual Session paths or lifecycle settings into offline fixtures.
+        import tempfile
+        root = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(mock.patch.dict(os.environ, {"RUNNER_TEMP":root}, clear=True))
+
     def test_idle_setting_defaults_to_30_and_rejects_invalid_values(self):
         with mock.patch.dict(os.environ, {}, clear=True):
             self.assertEqual(idle.idle_timeout_ms(), 30 * 60 * 1000)
@@ -113,6 +120,24 @@ class SessionIdleTests(unittest.TestCase):
              mock.patch.object(idle, "close_browser_access", side_effect=lambda:events.append("close") or True):
             self.assertTrue(idle.prepare_idle_stop(1000,2000000,False))
             self.assertEqual(events,["browser-freeze","freeze","ssh-freeze","connection_state","close","snapshot-freeze","verify-frozen","connection_state","stop"])
+
+    def test_gui_close_failure_does_not_authorize_normal_stop(self):
+        events=[]
+        def exchange(command):
+            events.append(command)
+            return {"browser-freeze":"ready","browser-close":"failed",
+                    "snapshot-freeze":"ready","verify-frozen":"ready","release":"released"}[command]
+        with mock.patch.object(idle, "gui_present", return_value=True), \
+             mock.patch.object(idle, "exchange", side_effect=exchange), \
+             mock.patch.object(idle, "read_agent", return_value={"state":"idle","last_activity_ms":None}), \
+             mock.patch.object(idle, "gui_operation", side_effect=lambda cmd:events.append(cmd) or "clear"), \
+             mock.patch.object(idle, "stop_ssh_ingress", return_value=True), \
+             mock.patch.object(idle, "restore_ssh_ingress", return_value=True), \
+             mock.patch.object(idle, "ssh_state", return_value="clear"):
+            self.assertFalse(idle.prepare_idle_stop(1000,2000000,False,snapshot=True))
+            self.assertNotIn("snapshot-freeze",events)
+            self.assertNotIn("stop",events)
+            self.assertIn("release",events)
 
     def test_authenticated_ssh_resets_window_after_disconnect(self):
         clock=Clock(1000)

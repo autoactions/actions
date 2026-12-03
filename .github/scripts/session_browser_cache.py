@@ -211,6 +211,10 @@ def session_cache(mode):
         private_directory(storage)
         state = restore_profile(encrypted, profile, scope, validate_browser_version)
         if state == "restored":
+            # The authenticated archive was sealed after a verified close.
+            # Before any writer starts it is safe for direct manual handoff.
+            from ubuntu_browser_gui import mark_closed
+            mark_closed(profile)
             encrypted.unlink()
         print("Browser Cache:", state)
         output("can_save", "1")
@@ -221,22 +225,15 @@ def session_cache(mode):
         if not fresh or fresh["state"] != "idle" or exchange("verify-frozen") != "ready" or ssh_state(final=True) != "clear":
             print("::warning::Browser Cache snapshot skipped: stop fence not confirmed")
             return
-        from ubuntu_browser_gui import Display
-        if Display().status() != {"state": "absent"}:
+        from ubuntu_browser_gui import ManualBrowser, clean_evidence
+        if ManualBrowser().status() != {"state": "absent"}:
             print("::warning::Browser Cache snapshot skipped: GUI stop not confirmed")
             return
         if not profile.is_dir():
             return
-        marker = profile.with_suffix(".clean-close")
-        try:
-            info = marker.lstat()
-        except FileNotFoundError:
+        if not clean_evidence(profile):
             print("::warning::Browser Cache snapshot skipped: normal close not confirmed")
             return
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1
-                or info.st_size != 7 or marker.read_bytes() != b"closed\n"):
-            raise ValueError("invalid close evidence")
         save_closed_profile(profile, encrypted, scope, generation)
         output("saved", "1")
     else:

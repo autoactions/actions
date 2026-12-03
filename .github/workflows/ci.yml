@@ -146,7 +146,7 @@ jobs:
           # Verify no native login page/auth challenge survives.
           ! curl --silent --max-time 5 -D - -o /dev/null "http://127.0.0.1:$PORT/" | grep -Eiq '^www-authenticate:'
 
-      - name: Smoke fixed Ubuntu host Chrome display beside independent Chrome
+      - name: Smoke fixed Ubuntu Profile handoff beside independent Chrome
         if: ${{ matrix.service == 'chrome' }}
         shell: bash
         run: |

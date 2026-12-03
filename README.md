@@ -23,10 +23,12 @@ exceptions, URLs, response bodies or credentials.
 
 Fixed Ubuntu alone restores and saves the existing encrypted Chrome Profile.
 Ordinary development does not start a browser or download the GUI image.
-The official Chrome DevTools MCP starts host Chrome on demand; the same
-display can be accessed through an OTP-protected temporary link only when
-human interaction is needed. The existing RCA admission gate prevents
-automated browser calls until ingress cleanup is confirmed.
+The official Chrome DevTools MCP starts headless host Chrome on demand.
+For human interaction, RCA closes the host browser normally before starting
+a temporary Chrome container using the same Profile and host Chrome version.
+Its GUI uses the existing OTP-protected temporary link. RCA blocks new browser
+calls until ingress and container cleanup and a clean Profile close are confirmed.
+Afterward rediscover MCP; the old browser instance and page IDs are not retained.
 Normal stop freezes GUI, RCA and SSH admissions and confirms the browser's
 clean close before saving encrypted Cache. Forced termination, invalid restore
 or failed save preserves the previous successful snapshot.
