@@ -8,6 +8,7 @@ import socket
 import stat
 import struct
 import subprocess
+import tempfile
 import time
 
 def idle_timeout_ms():
@@ -50,6 +51,133 @@ def control_path():
     if not private_object(directory, "directory", 0o700):
         return None
     return sock if private_object(sock, "socket", 0o600) else None
+
+
+# One short-lived request per caller-supplied ID, scoped to this physical
+# Attempt. Hold alone consumes it; the requester never closes an ingress.
+STOP_REQUEST_MS = 30_000
+
+
+def stop_request_path(request_id):
+    if (not reviewed_runner()
+            or os.getenv("SESSION_TAILSCALE_HOSTNAME") != "session-ubuntu"
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", request_id)):
+        return None
+    directory = Path(os.environ["RUNNER_TEMP"]) / "session-rca"
+    return directory / ("normal-stop-" + request_id + ".json") if private_object(
+        directory, "directory", 0o700) else None
+
+
+def stop_identity():
+    return {"attempt_id": os.environ["ATTEMPT_ID"],
+            "github_run_id": os.environ["GITHUB_RUN_ID"],
+            "github_run_attempt": os.environ["GITHUB_RUN_ATTEMPT"]}
+
+
+def read_stop_request(path):
+    try:
+        if not path or not private_object(path, "file", 0o600) or path.stat().st_size > 1024:
+            return None
+        value = json.loads(path.read_text(encoding="ascii"))
+        if (not isinstance(value, dict) or set(value) != {
+                *stop_identity(), "requested_at_ms", "state", "reason"}
+                or any(value[k] != v for k, v in stop_identity().items())
+                or type(value["requested_at_ms"]) is not int
+                or value["state"] not in ("pending", "checking", "blocked", "stopping")
+                or value["reason"] not in ("", "expired", "rca-busy", "rca-unknown",
+                                           "ssh-busy", "ssh-unknown", "gui-busy", "gui-unknown",
+                                           "deadline", "freeze-unconfirmed", "recovery-unconfirmed", "receipt-unconfirmed")):
+            return None
+        return value
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
+def write_stop_request(path, value, *, create=False):
+    # Same-directory atomic publication. A repeated ID cannot overwrite a
+    # previous request or receipt, even if two callers submit concurrently.
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        name = Path(tmp.name)
+        try:
+            tmp.write((json.dumps(value) + "\n").encode("ascii"))
+            tmp.flush()
+            if create:
+                try:
+                    os.link(name, path)
+                except FileExistsError:
+                    pass
+            else:
+                os.replace(name, path)
+        finally:
+            name.unlink(missing_ok=True)
+
+
+def submit_stop(request_id):
+    path = stop_request_path(request_id)
+    if path is None:
+        raise ValueError("normal stop is available only in a reviewed fixed Ubuntu Session")
+    write_stop_request(path, {**stop_identity(), "requested_at_ms": int(time.time() * 1000),
+                              "state": "pending", "reason": ""}, create=True)
+    result = read_stop_request(path)
+    if result is None:
+        raise ValueError("normal stop request outcome unknown")
+    return result
+
+
+def pending_stop_requests(handled):
+    path = stop_request_path("probe")
+    if path is None:
+        return []
+    requests = []
+    for candidate in sorted(path.parent.glob("normal-stop-*.json")):
+        if candidate in handled or stop_request_path(candidate.name[len("normal-stop-"):-len(".json")]) != candidate:
+            continue
+        value = read_stop_request(candidate)
+        if value and value["state"] == "pending":
+            requests.append((candidate, value))
+    return requests
+
+
+def stop_receipt(requests, state, reason=""):
+    confirmed = True
+    for path, value in requests:
+        try:
+            write_stop_request(path, {**value, "state": state, "reason": reason})
+            suffix = ""
+        except OSError:
+            confirmed = False
+            suffix = "; local receipt write unconfirmed"
+        # Never undo a confirmed freeze for a failed receipt write.
+        print(f"Normal stop {path.stem}: {state}" + (f" ({reason})" if reason else "") + suffix, flush=True)
+    return confirmed
+
+
+def ready_stop_requests(handled, end_sec, agent, ssh, gui):
+    ready = []
+    for path, value in pending_stop_requests(handled):
+        now_ms = int(time.time() * 1000)
+        age = now_ms - value["requested_at_ms"]
+        reason = ""
+        if not 0 <= age < STOP_REQUEST_MS:
+            reason = "rca-busy" if age >= STOP_REQUEST_MS and agent and agent["state"] == "busy" else "expired"
+        elif end_sec - now_ms / 1000 <= 60:
+            reason = "deadline"
+        elif ssh != "clear":
+            reason = "ssh-busy" if ssh == "busy" else "ssh-unknown"
+        elif gui != "clear":
+            reason = "gui-busy" if gui == "busy" else "gui-unknown"
+        elif agent is None or agent["state"] == "unknown":
+            reason = "rca-unknown"
+        elif agent["state"] == "busy":
+            # The requesting Shell can still be exiting. Wait only until
+            # the original request expires; never refresh its timestamp.
+            continue
+        if reason:
+            handled.add(path)
+            stop_receipt([(path, value)], "blocked", reason)
+        else:
+            ready.append((path, value))
+    return ready
 
 
 def exchange(command):
@@ -338,6 +466,7 @@ def hold_until(end_sec, ready_ms):
     last_busy_ms = ready_ms
     snapshot_attempted = False
     previous_gui = "clear"
+    handled = set()
     while time.time() < end_sec:
         now_ms = int(time.time() * 1000)
         agent = {"state": "idle", "last_activity_ms": None} if failed else read_agent()
@@ -357,9 +486,27 @@ def hold_until(end_sec, ready_ms):
             last_busy_ms = now_ms
         idle_due = (agent is not None and agent["state"] == "idle" and ssh == "clear" and gui == "clear"
                     and now_ms - max(ready_ms, last_busy_ms, agent["last_activity_ms"] or ready_ms) >= idle_ms)
-        if idle_due or snapshot_due:
+        requests = []
+        try:
+            requests = ready_stop_requests(handled, end_sec, agent, ssh, gui)
+            if requests:
+                # Consume before attempting the freeze; even a receipt write
+                # failure cannot cause a later retry of this request.
+                handled.update(path for path, _ in requests)
+                if not stop_receipt(requests, "checking"):
+                    stop_receipt(requests, "blocked", "receipt-unconfirmed")
+                    requests = []
+        except (OSError, ValueError):
+            print("::warning::Normal stop request receipt unconfirmed; no request executed", flush=True)
+            requests = []
+        if requests or idle_due or snapshot_due:
             try:
-                if idle_due:
+                if requests:
+                    if prepare_idle_stop(ready_ms, now_ms, failed, snapshot=True):
+                        stop_receipt(requests, "stopping")
+                        return "requested"
+                    stop_receipt(requests, "blocked", "freeze-unconfirmed")
+                elif idle_due:
                     if prepare_idle_stop(max(ready_ms, last_busy_ms), now_ms, failed):
                         return "idle"
                 else:
@@ -367,10 +514,14 @@ def hold_until(end_sec, ready_ms):
                     if prepare_idle_stop(ready_ms, now_ms, False, snapshot=True):
                         return "snapshot"
             except UnsafeSshIngressError as error:
+                if requests:
+                    stop_receipt(requests, "blocked", "recovery-unconfirmed")
                 # Security boundary takes precedence over the remaining lifetime.
                 print(f"::error::{error}; normal job cleanup follows", flush=True)
                 raise
             except IdleRecoveryError as error:
+                if requests:
+                    stop_receipt(requests, "blocked", "recovery-unconfirmed")
                 # Do not end a potentially active Session early or try further
                 # idle freezes with uncertain ingress state. Surface the
                 # failure now and mark the Hold failed at its original deadline.
@@ -379,7 +530,9 @@ def hold_until(end_sec, ready_ms):
                     time.sleep(min(10, max(0, end_sec - time.time())))
                 raise
             except Exception:
-                pass  # Unknown local state is not evidence for early stop.
+                if requests:
+                    stop_receipt(requests, "blocked", "freeze-unconfirmed")
+                # Unknown local state is not evidence for early stop.
             last_busy_ms = int(time.time() * 1000)
         time.sleep(min(10, max(0, end_sec - time.time())))
     return "deadline"
@@ -389,8 +542,18 @@ if __name__ == "__main__":
     # Existing authorized RCA Shell returns only the current access status
     # and verified temporary locator. Never start a tunnel directly.
     import sys
+    if len(sys.argv) == 3 and sys.argv[1] in ("request-stop", "stop-status"):
+        try:
+            result = (submit_stop(sys.argv[2]) if sys.argv[1] == "request-stop"
+                      else read_stop_request(stop_request_path(sys.argv[2])))
+        except (OSError, ValueError):
+            result = None
+        if result is None:
+            raise SystemExit("Normal stop request/status unavailable; reconcile the same request ID")
+        print(json.dumps({"request_id": sys.argv[2], "state": result["state"], "reason": result["reason"]}))
+        raise SystemExit(0)
     if len(sys.argv) != 2 or sys.argv[1] not in ("browser-open", "browser-close", "browser-status"):
-        raise SystemExit("expected browser-open, browser-close or browser-status")
+        raise SystemExit("expected browser-open, browser-close, browser-status, request-stop ID or stop-status ID")
     answer = exchange(sys.argv[1])
     if answer is None:
         raise SystemExit("Browser access outcome unknown; reconcile with browser-status")

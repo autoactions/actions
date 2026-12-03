@@ -393,6 +393,38 @@ class SessionProtocolTests(unittest.TestCase):
                 ):
                     session.start()
 
+    def test_requested_normal_stop_reuses_existing_cache_gate(self):
+        import sys
+        for cache, fence, ssh, expected in [
+            ("1", "ready", "clear", "browser_snapshot=1\n"),
+            ("1", "busy", "clear", ""),
+            ("1", "ready", "unknown", ""),
+            ("0", "ready", "clear", ""),
+        ]:
+            with self.subTest(cache=cache, fence=fence, ssh=ssh), tempfile.TemporaryDirectory() as root:
+                output = Path(root) / "output"
+                output.touch()
+                fake_idle = mock.Mock()
+                fake_idle.reviewed_runner.return_value = True
+                fake_idle.hold_until.return_value = "requested"
+                fake_idle.exchange.return_value = fence
+                fake_idle.ssh_state.return_value = ssh
+                with mock.patch.dict(os.environ, {
+                    "GITHUB_WORKFLOW":"ubuntu", "DURATION_MINUTES":"5",
+                    "RUNNER_TEMP":root, "GITHUB_OUTPUT":str(output),
+                    "SESSION_BROWSER_CACHE_READY":cache}, clear=True), \
+                    mock.patch.dict(sys.modules, {"session_idle":fake_idle}), \
+                    mock.patch.object(session, "recorded_start", return_value=1000), \
+                    mock.patch.object(session, "ready_timestamp", return_value=1001), \
+                    mock.patch.object(session.time, "time", return_value=1002), \
+                    mock.patch.object(session.time, "sleep") as sleep:
+                    session.hold()
+                self.assertEqual(output.read_text(), expected)
+                fake_idle.hold_until.assert_called_once_with(1300,1001000)
+                sleep.assert_not_called()
+                if cache=="0":
+                    fake_idle.exchange.assert_not_called()
+
     def test_hold_rejects_bad_duration_and_does_not_extend_clock(self):
         with tempfile.TemporaryDirectory() as root:
             started = Path(root) / "session-action-start"

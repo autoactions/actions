@@ -26,6 +26,135 @@ class SessionIdleTests(unittest.TestCase):
         root = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(mock.patch.dict(os.environ, {"RUNNER_TEMP":root}, clear=True))
 
+    def fixed_stop_env(self):
+        os.environ.update(GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted",
+                          GITHUB_WORKFLOW="ubuntu", GITHUB_REPOSITORY="autoactions/github-actions",
+                          ATTEMPT_ID="attempt-one", GITHUB_RUN_ID="100", GITHUB_RUN_ATTEMPT="1",
+                          SESSION_TAILSCALE_HOSTNAME="session-ubuntu")
+        (Path(os.environ["RUNNER_TEMP"]) / "session-rca").mkdir(mode=0o700)
+
+    def test_explicit_stop_waits_for_request_shell_then_uses_snapshot_path(self):
+        self.fixed_stop_env()
+        clock = Clock(1000)
+        with mock.patch.object(idle.time, "time", clock.time), \
+             mock.patch.object(idle.time, "sleep", clock.sleep), \
+             mock.patch.object(idle, "read_agent", side_effect=lambda: {
+                 "state": "busy" if clock.now < 1010 else "idle", "last_activity_ms": 1000000}), \
+             mock.patch.object(idle, "ssh_state", return_value="clear"), \
+             mock.patch.object(idle, "prepare_idle_stop", return_value=True) as stop:
+            self.assertEqual(idle.submit_stop("request-one")["state"], "pending")
+            self.assertEqual(idle.hold_until(1300, 1000000), "requested")
+            self.assertEqual(clock.now, 1010)
+            stop.assert_called_once_with(1000000, 1010000, False, snapshot=True)
+            self.assertEqual(idle.read_stop_request(idle.stop_request_path("request-one"))["state"], "stopping")
+
+    def test_stop_cli_submits_and_returns_without_waiting_for_hold(self):
+        import json
+        import subprocess
+        self.fixed_stop_env()
+        def invoke(action):
+            return json.loads(subprocess.run(
+                [sys.executable, str(PATH), action, "cli-request"],
+                check=True, capture_output=True, text=True, timeout=3).stdout)
+        accepted = invoke("request-stop")
+        self.assertEqual(accepted, {"request_id":"cli-request","state":"pending","reason":""})
+        self.assertEqual(invoke("stop-status"), accepted)
+        self.assertEqual(invoke("request-stop"), accepted)
+
+    def test_stop_request_scope_and_duplicate_id(self):
+        self.fixed_stop_env()
+        with mock.patch.object(idle.time, "time", return_value=1000):
+            first = idle.submit_stop("same-id")
+        with mock.patch.object(idle.time, "time", return_value=1020):
+            self.assertEqual(idle.submit_stop("same-id"), first)
+        path = idle.stop_request_path("same-id")
+        self.assertTrue(idle.private_object(path, "file", 0o600))
+        idle.stop_receipt([(path, first)], "blocked", "freeze-unconfirmed")
+        self.assertEqual(idle.submit_stop("same-id")["state"], "blocked")
+        with mock.patch.dict(os.environ, {"GITHUB_RUN_ATTEMPT": "2"}):
+            self.assertIsNone(idle.read_stop_request(path))
+            self.assertEqual(idle.pending_stop_requests(set()), [])
+            with self.assertRaises(ValueError):
+                idle.submit_stop("same-id")
+        with mock.patch.dict(os.environ, {"SESSION_TAILSCALE_HOSTNAME": "temporary"}):
+            with self.assertRaises(ValueError):
+                idle.submit_stop("different")
+        with self.assertRaises(ValueError):
+            idle.submit_stop("../invalid")
+
+    def test_stop_request_blocks_busy_unknown_expired_and_deadline(self):
+        self.fixed_stop_env()
+        for index, (agent, ssh, gui, age, end, reason) in enumerate([
+            ("busy", "clear", "clear", 0, 1300, "rca-busy"),
+            ("unknown", "clear", "clear", 0, 1300, "rca-unknown"),
+            (None, "clear", "clear", 0, 1300, "rca-unknown"),
+            ("idle", "busy", "clear", 0, 1300, "ssh-busy"),
+            ("idle", "unknown", "clear", 0, 1300, "ssh-unknown"),
+            ("idle", "clear", "busy", 0, 1300, "gui-busy"),
+            ("idle", "clear", "unknown", 0, 1300, "gui-unknown"),
+            ("idle", "clear", "clear", 31, 1300, "expired"),
+            ("idle", "clear", "clear", -1, 1300, "expired"),
+            ("idle", "clear", "clear", 0, 1060, "deadline"),
+        ]):
+            with self.subTest(reason=reason):
+                rid = f"case-{index}"
+                with mock.patch.object(idle.time, "time", return_value=1000-age):
+                    idle.submit_stop(rid)
+                clock = Clock(1000)
+                with mock.patch.object(idle.time, "time", clock.time), \
+                     mock.patch.object(idle.time, "sleep", clock.sleep), \
+                     mock.patch.object(idle, "read_agent", return_value=None if agent is None else {
+                         "state": agent, "last_activity_ms": None}), \
+                     mock.patch.object(idle, "ssh_state", return_value=ssh), \
+                     mock.patch.object(idle, "gui_operation", return_value=gui), \
+                     mock.patch.object(idle, "prepare_idle_stop") as stop:
+                    self.assertEqual(idle.hold_until(end, 1000000), "deadline")
+                    stop.assert_not_called()
+                result = idle.read_stop_request(idle.stop_request_path(rid))
+                self.assertEqual((result["state"], result["reason"]), ("blocked", reason))
+
+    def test_explicit_freeze_failure_is_not_retried(self):
+        self.fixed_stop_env()
+        clock = Clock(1000)
+        with mock.patch.object(idle.time, "time", clock.time), \
+             mock.patch.object(idle.time, "sleep", clock.sleep), \
+             mock.patch.object(idle, "read_agent", return_value={"state":"idle","last_activity_ms":None}), \
+             mock.patch.object(idle, "ssh_state", return_value="clear"), \
+             mock.patch.object(idle, "prepare_idle_stop", return_value=False) as stop:
+            idle.submit_stop("one")
+            idle.submit_stop("two")
+            self.assertEqual(idle.hold_until(1300, 1000000), "deadline")
+            stop.assert_called_once()
+            for rid in ("one", "two"):
+                self.assertEqual(idle.submit_stop(rid)["reason"], "freeze-unconfirmed")
+
+    def test_explicit_receipt_failure_cannot_retry_or_strand_frozen_session(self):
+        self.fixed_stop_env()
+        for failed_state in ("checking", "blocked", "stopping"):
+            with self.subTest(failed_state=failed_state):
+                clock = Clock(1000)
+                actual_write = idle.write_stop_request
+                def write(path, value, **kwargs):
+                    if value["state"] == failed_state:
+                        raise OSError("fixture")
+                    return actual_write(path, value, **kwargs)
+                with mock.patch.object(idle.time, "time", clock.time), \
+                     mock.patch.object(idle.time, "sleep", clock.sleep), \
+                     mock.patch.object(idle, "read_agent", return_value={"state":"idle","last_activity_ms":None}), \
+                     mock.patch.object(idle, "ssh_state", side_effect=lambda:
+                         "busy" if failed_state=="blocked" and clock.now==1000 else "clear"), \
+                     mock.patch.object(idle, "prepare_idle_stop", return_value=True) as stop, \
+                     mock.patch.object(idle, "write_stop_request", side_effect=write):
+                    rid = "receipt-" + failed_state
+                    idle.submit_stop(rid)
+                    self.assertEqual(idle.hold_until(1300, 1000000),
+                                     "requested" if failed_state=="stopping" else "deadline")
+                    if failed_state == "stopping":
+                        stop.assert_called_once()
+                    else:
+                        stop.assert_not_called()
+                idle.stop_request_path(rid).unlink()
+
     def test_idle_setting_defaults_to_30_and_rejects_invalid_values(self):
         with mock.patch.dict(os.environ, {}, clear=True):
             self.assertEqual(idle.idle_timeout_ms(), 30 * 60 * 1000)

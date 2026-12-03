@@ -37,6 +37,29 @@ or failed save preserves the previous successful snapshot.
 Independent Chrome Session always uses a disposable /config, never the Ubuntu
 Profile. It can coexist with Ubuntu and occupies one of the existing four slots.
 
+### Ubuntu Session normal stop (Spec #155)
+
+When authorized to end a fixed Ubuntu Session, submit one short RCA Shell
+command using a unique non-secret request ID (reuse that ID if the command
+outcome is uncertain):
+
+```sh
+python3 "$RUNNER_TEMP/session-rca/browser-gui-tools/session_idle.py" request-stop finish-work
+```
+
+The command returns immediately; `pending` is only request admission.
+Hold may wait up to 30 seconds for the submitting Shell to finish. It will
+then reuse the normal freeze, drain and Cache-save path without waiting for
+the 30-minute idle threshold. Busy SSH/GUI, unknown state, an expired request
+or unconfirmed freeze blocks normal stop; no delayed retry is scheduled.
+A new explicit request needs a new ID. During a still-running Session,
+`stop-status finish-work` reads the same local receipt; avoid repeatedly
+starting Shells while the stop is settling. Use the GitHub Hold/Cache steps
+and Workflow physical terminal state to confirm actual completion.
+`stopping` confirms the normal-stop fence, not a saved Cache or released slot.
+An unconfirmed local receipt write is reported in Hold's log.
+The hard lifetime and existing explicit cancellation path are unchanged.
+
 ### Chrome startup
 
 After the signed Claim, Chrome downloads its pinned Docker image and verified
