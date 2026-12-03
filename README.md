@@ -77,3 +77,7 @@ activation; no auth directory, HOME, or secrets enter the cache. When changing
 cf, remeasure and update the digest from trusted clean installs if still useful.
 
 Tunnel failure diagnostics use the same safe categories in production and CI.
+
+### CI validation stages (Spec #1152)
+
+PRs retain static and protocol checks and the same-repository synthetic Quick Tunnel check. Every main push in the maintenance and actual executor repositories runs the existing real Linux services, OpenList/MySQL, download network isolation and Windows smoke checks. A maintenance-repository receipt cannot substitute for successful CI of the exact main SHA in the actual executor. Add targeted pre-merge verification when platform-specific risk warrants it. No CI run grants production dispatch or repository synchronization authority.

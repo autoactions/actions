@@ -72,6 +72,7 @@ jobs:
           if ($errorsFound.Count -ne 0) { throw 'Invalid Windows SSH script syntax' }
 
   smoke-linux-services:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     # This executes only isolated, loopback-bound services. It intentionally
     # has NO repository/Tailnet secrets, OIDC, dispatch or Workflow MCP grants.
     runs-on: ubuntu-latest
@@ -176,6 +177,7 @@ jobs:
           rm -f "$RUNNER_TEMP/session-service-password"
 
   smoke-openlist-mysql:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     # Exercises the real startup script with a throwaway TLS MySQL Docker
     # container. No repo Secrets, Aiven credentials, or Workflow MCP grants.
     runs-on: ubuntu-latest
@@ -323,6 +325,7 @@ jobs:
           rm -rf "$RUNNER_TEMP/tunnel-fixture"
 
   smoke-download-network-isolation:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     # Synthetic-only network proof on disposable GitHub-hosted Ubuntu.
     # No user URLs, cloud credentials, OIDC or user download jobs.
     runs-on: ubuntu-latest
@@ -548,6 +551,7 @@ jobs:
           bash .github/scripts/download-runner.sh
 
   smoke-windows-prerequisites:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: windows-latest
     timeout-minutes: 15
     steps:

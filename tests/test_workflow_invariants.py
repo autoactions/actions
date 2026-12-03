@@ -355,6 +355,16 @@ class SessionWorkflowInvariants(unittest.TestCase):
         self.assertNotIn("Set-ItemProperty", handoff)
         self.assertNotIn("$env:SESSIONNAME", handoff)
 
+    def test_ci_stages_keep_full_smoke_on_each_main_and_pr_only_tunnel(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        for job in ("smoke-linux-services", "smoke-openlist-mysql",
+                    "smoke-download-network-isolation", "smoke-windows-prerequisites"):
+            self.assertIn(f"  {job}:\n    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n", ci)
+        self.assertIn("  push:\n    branches: [main]", ci)
+        self.assertIn("if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}", ci)
+        self.assertIn("  actionlint:\n    runs-on:", ci)
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", ci)
+
     def test_windows_session_does_not_admit_uu_producer_or_capture(self):
         workflow = (ROOT / ".github/workflows/windows.yml").read_text()
         producer = (ROOT / ".github/scripts/session_action.py").read_text()
