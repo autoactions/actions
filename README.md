@@ -28,6 +28,8 @@ For human interaction, RCA closes the host browser normally before starting
 a temporary Chrome container using the same Profile and host Chrome version.
 Its GUI uses the existing OTP-protected temporary link. RCA blocks new browser
 calls until ingress and container cleanup and a clean Profile close are confirmed.
+Manual ingress bounds cloudflared request drain to 2s within RCA's dedicated
+5s normal stop grace; other Session tunnels retain their existing behavior.
 Afterward rediscover MCP; the old browser instance and page IDs are not retained.
 Normal stop freezes GUI, RCA and SSH admissions and confirms the browser's
 clean close before saving encrypted Cache. Forced termination, invalid restore

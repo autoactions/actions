@@ -143,7 +143,13 @@ for attempt in 1 2 3; do
   if [[ "$service" == openlist ]]; then
     "$binary" tunnel --no-autoupdate --url "http://127.0.0.1:$port" >"$log" 2>&1 &
   else
-    "$binary" tunnel --no-autoupdate --url "http://127.0.0.1:$port" --allowed-mail "$allowed_mail" >"$log" 2>&1 &
+    drain=()
+    if [[ "$service" == ubuntu-browser ]]; then
+      # RCA gives this owned ingress five seconds for normal group cleanup.
+      # Bound cloudflared's request drain within that budget, not its 30s default.
+      drain=(--grace-period 2s)
+    fi
+    "$binary" tunnel --no-autoupdate --url "http://127.0.0.1:$port" --allowed-mail "$allowed_mail" "${drain[@]}" >"$log" 2>&1 &
   fi
   pid=$!
   printf '%s\n' "$pid" >"$RUNNER_TEMP/session-tunnel.pid"

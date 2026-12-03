@@ -135,6 +135,12 @@ fi
                 self.assertIn(delays[0], range(15, 18))
                 self.assertEqual(url, "https://fixture.trycloudflare.com\n")
                 self.assertEqual("--allowed-mail" in args, service != "openlist")
+                # The manual ingress has a bounded drain coordinated with RCA's
+                # dedicated service stop grace. Other entrypoints stay unchanged.
+                if service == "ubuntu-browser":
+                    self.assertIn("--grace-period 2s", args)
+                else:
+                    self.assertNotIn("--grace-period", args)
                 self.assertIn("http://127.0.0.1:" + {"chrome":"3000","code-server":"8080",
                               "openlist":"5244","ubuntu-browser":"12345"}[service], args)
 
