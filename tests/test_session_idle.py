@@ -76,6 +76,44 @@ class SessionIdleTests(unittest.TestCase):
              mock.patch.object(idle,'prepare_idle_stop') as stopping:
             self.assertEqual(idle.hold_until(1020,1000*1000),'deadline')
             stopping.assert_not_called()
+    def test_gui_client_disconnect_starts_fresh_idle_window(self):
+        clock = Clock(1000)
+        for state in ("busy", "unknown"):
+            clock.now = 1000
+            with mock.patch.object(idle.time, "time", clock.time), mock.patch.object(idle.time, "sleep", clock.sleep), \
+                 mock.patch.object(idle, "read_agent", return_value={"state":"idle","last_activity_ms":None}), \
+                 mock.patch.object(idle, "ssh_state", return_value="clear"), \
+                 mock.patch.object(idle, "gui_operation", side_effect=lambda _:state if clock.now<1600 else "clear"), \
+                 mock.patch.object(idle, "prepare_idle_stop", return_value=True):
+                self.assertEqual(idle.hold_until(5000,1000000),"idle")
+                self.assertEqual(clock.now,3400)
+
+    def test_gui_freeze_busy_preserves_access_and_releases_gate(self):
+        with mock.patch.object(idle, "gui_present", return_value=True), \
+             mock.patch.object(idle, "exchange", side_effect=["ready","released"]) as exchange, \
+             mock.patch.object(idle, "read_agent", return_value={"state":"idle","last_activity_ms":None}), \
+             mock.patch.object(idle, "gui_operation", side_effect=["busy","clear"]) as gui, \
+             mock.patch.object(idle, "close_browser_access") as close:
+            self.assertFalse(idle.prepare_idle_stop(1000,2000000,False))
+            self.assertEqual([call.args[0] for call in exchange.call_args_list],["browser-freeze","release"])
+            self.assertEqual([call.args[0] for call in gui.call_args_list],["freeze","release"])
+            close.assert_not_called()
+
+    def test_gui_stop_freezes_all_ingress_before_close_and_seal(self):
+        events=[]
+        def exchange(command):
+            events.append(command)
+            return {"browser-freeze":"ready","snapshot-freeze":"ready","verify-frozen":"ready"}[command]
+        with mock.patch.object(idle, "gui_present", return_value=True), \
+             mock.patch.object(idle, "exchange", side_effect=exchange), \
+             mock.patch.object(idle, "read_agent", return_value={"state":"idle","last_activity_ms":None}), \
+             mock.patch.object(idle, "gui_operation", side_effect=lambda cmd:events.append(cmd) or "clear"), \
+             mock.patch.object(idle, "stop_ssh_ingress", side_effect=lambda:events.append("ssh-freeze") or True), \
+             mock.patch.object(idle, "ssh_state", return_value="clear"), \
+             mock.patch.object(idle, "close_browser_access", side_effect=lambda:events.append("close") or True):
+            self.assertTrue(idle.prepare_idle_stop(1000,2000000,False))
+            self.assertEqual(events,["browser-freeze","freeze","ssh-freeze","connection_state","close","snapshot-freeze","verify-frozen","connection_state","stop"])
+
     def test_authenticated_ssh_resets_window_after_disconnect(self):
         clock=Clock(1000)
         with mock.patch.object(idle.time,'time',clock.time), mock.patch.object(idle.time,'sleep',clock.sleep), \

@@ -49,10 +49,11 @@ class ChromeStartupPreparationTests(unittest.TestCase):
     def test_workflow_preserves_claim_and_ready_order(self):
         workflow = (SCRIPT.parents[1] / "workflows/chrome.yml").read_text()
         markers = ["session_action.py claim", "prepare-chrome-startup.sh launch",
-                   "actions/cache/restore@", "session_browser_cache.py restore",
                    "prepare-chrome-startup.sh wait image", "bash .github/scripts/start-chrome.sh",
                    "prepare-chrome-startup.sh wait tunnel", "bash .github/scripts/start-tunnel.sh",
                    "session_action.py ready"]
+        for retired in ("profile_mode", "SESSION_BROWSER_CACHE", "actions/cache/", "session_browser_cache.py"):
+            self.assertNotIn(retired, workflow)
         positions = [workflow.index(marker) for marker in markers]
         self.assertEqual(positions, sorted(positions))
 

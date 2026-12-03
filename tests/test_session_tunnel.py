@@ -8,26 +8,10 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/scripts"))
-import chrome_profile_session as chrome
+import session_tunnel as tunnel
 
 @unittest.skipUnless(sys.platform == "linux", "Linux Chrome container ownership")
-class ChromeLifecycleTests(unittest.TestCase):
-    def test_finish_marker_is_explicit_private_and_regular(self):
-        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {"RUNNER_TEMP": root}):
-            config = Path(root) / "chrome-config"
-            config.mkdir(mode=0o700)
-            marker = config / "session-finish"
-            self.assertFalse(chrome.finish_requested())
-            marker.touch(mode=0o600)
-            self.assertTrue(chrome.finish_requested())
-            marker.chmod(0o644)
-            with self.assertRaises(ValueError):
-                chrome.finish_requested()
-            marker.unlink()
-            marker.symlink_to(config)
-            with self.assertRaises(ValueError):
-                chrome.finish_requested()
-
+class SessionTunnelTests(unittest.TestCase):
     def test_stop_tunnel_graceful_and_stubborn_real_process(self):
         for stubborn in (False, True):
             with self.subTest(stubborn=stubborn), tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {"RUNNER_TEMP": root}):
@@ -39,12 +23,12 @@ class ChromeLifecycleTests(unittest.TestCase):
                 try:
                     self.assertEqual(proc.stdout.readline().strip(), "ready")
                     (Path(root) / "session-tunnel.pid").write_text(str(proc.pid))
-                    self.assertEqual(chrome.tunnel_pid(), proc.pid)
-                    with patch.object(chrome, "TUNNEL_TERM_TIMEOUT_MS", 100):
-                        chrome.stop_tunnel()
+                    self.assertEqual(tunnel.tunnel_pid(), proc.pid)
+                    with patch.object(tunnel, "TUNNEL_TERM_TIMEOUT_MS", 100):
+                        tunnel.stop_tunnel()
                     self.assertEqual(proc.wait(timeout=3), -signal.SIGKILL if stubborn else -signal.SIGTERM)
-                    self.assertTrue(chrome.tunnel_stopped())
-                    chrome.stop_tunnel()
+                    self.assertTrue(tunnel.tunnel_stopped())
+                    tunnel.stop_tunnel()
                 finally:
                     if proc.poll() is None:
                         proc.kill()
@@ -57,7 +41,7 @@ class ChromeLifecycleTests(unittest.TestCase):
             try:
                 (Path(root) / "session-tunnel.pid").write_text(str(proc.pid))
                 with self.assertRaisesRegex(ValueError, "identity changed"):
-                    chrome.stop_tunnel()
+                    tunnel.stop_tunnel()
                 self.assertIsNone(proc.poll())
             finally:
                 proc.terminate()

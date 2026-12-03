@@ -27,14 +27,6 @@ on:
           - repository
         default: explicit
         required: false
-      profile_mode:
-        description: Independent browser (default) or Shared Browser Profile for human-Agent collaboration
-        type: choice
-        options:
-          - independent
-          - shared
-        default: independent
-        required: false
 
 env:
   WORKFLOW_ACTION_PUBLIC: "true"
@@ -48,7 +40,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     env:
-      SESSION_BROWSER_PROFILE_MODE: ${{ inputs.profile_mode }}
       ATTEMPT_ID: ${{ inputs.attempt_id }}
       DISPATCH_ID: ${{ inputs.dispatch_id }}
       CAPABILITY_ID: ${{ inputs.capability_id }}
@@ -73,32 +64,6 @@ jobs:
           SESSION_SERVICE: chrome
           OWNER_EMAIL: ${{ vars.OWNER_EMAIL }}
         run: bash .github/scripts/prepare-chrome-startup.sh launch
-      - name: Prepare shared browser Cache
-        id: browser_cache
-        if: ${{ inputs.profile_mode == 'shared' }}
-        continue-on-error: true
-        env:
-          RUNNER_ENVIRONMENT: ${{ runner.environment }}
-          SESSION_BROWSER_CACHE_KEY: ${{ secrets.SESSION_BROWSER_CACHE_KEY }}
-        run: python3 .github/scripts/session_browser_cache.py prepare
-      - name: Restore encrypted browser Cache
-        id: browser_cache_download
-        if: ${{ inputs.profile_mode == 'shared' && steps.browser_cache.outputs.enabled == '1' }}
-        continue-on-error: true
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: ${{ runner.temp }}/session-browser-cache/profile.enc
-          key: ${{ steps.browser_cache.outputs.key }}
-          restore-keys: ${{ steps.browser_cache.outputs.prefix }}
-      - name: Authenticate and restore private browser Profile
-        id: browser_cache_restore
-        if: ${{ inputs.profile_mode == 'shared' && steps.browser_cache.outputs.enabled == '1' }}
-        continue-on-error: true
-        env:
-          RUNNER_ENVIRONMENT: ${{ runner.environment }}
-          SESSION_BROWSER_CACHE_KEY: ${{ secrets.SESSION_BROWSER_CACHE_KEY }}
-          CACHE_RESTORE_OUTCOME: ${{ steps.browser_cache_download.outcome }}
-        run: python3 .github/scripts/session_browser_cache.py restore
       - name: Start loopback-only chrome service
         shell: bash
         run: |
@@ -115,36 +80,12 @@ jobs:
       - name: Signed Ready after local service health check
         run: python3 .github/scripts/session_action.py ready
       - name: Hold until Runner-local lifetime or GitHub cancellation
-        env:
-          SESSION_BROWSER_CACHE_READY: ${{ steps.browser_cache_restore.outputs.can_save }}
         run: python3 .github/scripts/session_action.py hold
-      - name: Normally close Chrome after disconnecting GUI
-        id: chrome_close
-        if: ${{ inputs.profile_mode == 'shared' }}
-        timeout-minutes: 1
-        run: python3 .github/scripts/chrome_profile_session.py close
-      - name: Seal normally closed browser Profile
-        id: browser_cache_seal
-        if: ${{ success() && inputs.profile_mode == 'shared' && steps.browser_cache_restore.outputs.can_save == '1' && steps.chrome_close.outputs.closed == '1' }}
-        continue-on-error: true
-        timeout-minutes: 1
-        env:
-          RUNNER_ENVIRONMENT: ${{ runner.environment }}
-          SESSION_BROWSER_CACHE_KEY: ${{ secrets.SESSION_BROWSER_CACHE_KEY }}
-        run: python3 .github/scripts/session_browser_cache.py save
-      - name: Save encrypted browser Cache
-        if: ${{ success() && inputs.profile_mode == 'shared' && steps.browser_cache_seal.outputs.saved == '1' }}
-        continue-on-error: true
-        timeout-minutes: 1
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: ${{ runner.temp }}/session-browser-cache/profile.enc
-          key: ${{ steps.browser_cache.outputs.key }}
       - name: Stop service and Cloudflare Tunnel
         if: always()
         shell: bash
         run: |
-          python3 -c 'import sys; sys.path.insert(0, ".github/scripts"); from chrome_profile_session import stop_tunnel; stop_tunnel()' || true
+          python3 -c 'import sys; sys.path.insert(0, ".github/scripts"); from session_tunnel import stop_tunnel; stop_tunnel()' || true
           if test -s "$RUNNER_TEMP/session-service.pid"; then
             kill "$(cat "$RUNNER_TEMP/session-service.pid")" 2>/dev/null || true
           fi

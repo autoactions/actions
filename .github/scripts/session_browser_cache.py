@@ -181,9 +181,8 @@ def validate_browser_version(profile):
 def session_cache(mode):
     import hashlib
     from session_idle import reviewed_runner, exchange, read_agent, ssh_state
-    chrome = reviewed_runner("chrome") and os.getenv("SESSION_BROWSER_PROFILE_MODE") == "shared"
-    if not chrome and (not reviewed_runner() or os.getenv("SESSION_TAILSCALE_HOSTNAME") != "session-ubuntu"):
-        raise ValueError("invalid shared browser Session")
+    if not reviewed_runner() or os.getenv("SESSION_TAILSCALE_HOSTNAME") != "session-ubuntu":
+        raise ValueError("browser Cache requires fixed Ubuntu Session")
     identity, root, storage = session_paths()
     profile = root / "browser-profile"
     encrypted = storage / "profile.enc"
@@ -218,16 +217,14 @@ def session_cache(mode):
     elif mode == "save":
         # Hold has stopped SSH ingress and frozen RCA. Recheck at the actual
         # archive boundary; a missing lock by itself never authorizes save.
-        if chrome:
-            from chrome_profile_session import container_absent, tunnel_stopped
-            if not container_absent() or not tunnel_stopped():
-                print("::warning::Browser Cache snapshot skipped: GUI stop fence not confirmed")
-                return
-        else:
-            fresh = read_agent()
-            if not fresh or fresh["state"] != "idle" or exchange("verify-frozen") != "ready" or ssh_state(final=True) != "clear":
-                print("::warning::Browser Cache snapshot skipped: stop fence not confirmed")
-                return
+        fresh = read_agent()
+        if not fresh or fresh["state"] != "idle" or exchange("verify-frozen") != "ready" or ssh_state(final=True) != "clear":
+            print("::warning::Browser Cache snapshot skipped: stop fence not confirmed")
+            return
+        from ubuntu_browser_gui import Display
+        if Display().status() != {"state": "absent"}:
+            print("::warning::Browser Cache snapshot skipped: GUI stop not confirmed")
+            return
         if not profile.is_dir():
             return
         marker = profile.with_suffix(".clean-close")

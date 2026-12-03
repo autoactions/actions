@@ -159,6 +159,18 @@ jobs:
           test -n "$(fc-list :lang=zh family)"
       - name: Signed Ready after private SSH is configured
         run: python3 .github/scripts/session_action.py ready
+      - name: Stage fixed Ubuntu browser display helper
+        if: ${{ inputs.session_mode == 'fixed' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          OWNER_EMAIL: ${{ vars.OWNER_EMAIL }}
+        run: |
+          set -euo pipefail
+          umask 077
+          install -d -m 700 "$RUNNER_TEMP/session-rca" "$RUNNER_TEMP/session-rca/browser-gui-tools"
+          install -m 600 .github/scripts/{ubuntu_browser_gui.py,start-chrome.sh,start-tunnel.sh,tunnel-diagnostics.py,session_idle.py} "$RUNNER_TEMP/session-rca/browser-gui-tools/"
+          printf '%s' "$OWNER_EMAIL" > "$RUNNER_TEMP/session-rca/browser-gui-tools/owner-email"
       - name: Start optional reviewed Session RCA after signed Ready
         id: rca_bootstrap
         continue-on-error: true
@@ -191,6 +203,11 @@ jobs:
         with:
           path: ${{ runner.temp }}/session-browser-cache/profile.enc
           key: ${{ steps.browser_cache.outputs.key }}
+      - name: Stop fixed Ubuntu browser display
+        if: ${{ always() && inputs.session_mode == 'fixed' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        run: python3 .github/scripts/ubuntu_browser_gui.py stop
       - name: Remove optional Ubuntu CLI credentials
         if: always()
         continue-on-error: true

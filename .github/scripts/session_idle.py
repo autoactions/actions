@@ -55,7 +55,8 @@ def control_path():
 def exchange(command):
     """Bounded private IPC. Invalid/absent replies never imply idle."""
     location = control_path()
-    if not location or command not in ("idle-status", "idle-freeze", "snapshot-freeze", "verify-frozen", "release"):
+    if not location or command not in ("idle-status", "idle-freeze", "snapshot-freeze", "verify-frozen", "release",
+                                   "browser-open", "browser-close", "browser-status", "browser-freeze"):
         return None
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
@@ -189,6 +190,36 @@ def restore_ssh_ingress():
     raise UnsafeSshIngressError("SSH ingress not confirmed restricted or closed")
 
 
+def gui_present():
+    # The private service root is created before Docker launch, only on fixed Ubuntu.
+    return (os.getenv("SESSION_TAILSCALE_HOSTNAME") == "session-ubuntu"
+            and (Path(os.getenv("RUNNER_TEMP", "/nonexistent")) / "session-rca" / "browser-gui").exists())
+
+
+def gui_operation(command):
+    if not gui_present():
+        return "clear"
+    try:
+        import sys
+        result = subprocess.run([sys.executable, str(Path(__file__).with_name("ubuntu_browser_gui.py")), command],
+                                check=True, text=True, capture_output=True, timeout=20)
+        state = json.loads(result.stdout)
+        if command == "stop":
+            return "clear" if state == {"state": "absent"} else "unknown"
+        return state if state in ("clear", "busy") else "unknown"
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def close_browser_access():
+    reply = exchange("browser-close")
+    deadline = time.monotonic() + 10
+    while reply in ("closing", "starting", None) and time.monotonic() < deadline:
+        time.sleep(.2)
+        reply = exchange("browser-status")
+    return reply in ("closed", "failed")
+
+
 class IdleRecoveryError(RuntimeError):
     """An aborted idle stop did not restore a required ingress."""
 
@@ -198,16 +229,48 @@ def prepare_idle_stop(ready_ms, now_ms, known_failure, *, snapshot=False):
     idle_ms = idle_timeout_ms()
     freeze_attempted = False
     ssh_touched = False
+    gui_touched = False
+    with_gui = gui_present()
     success = False
     try:
         if not known_failure:
             # The private Session control owner is this Hold. A lost reply
             # does not prove that the freeze was never applied.
             freeze_attempted = True
-            reply = exchange("snapshot-freeze" if snapshot else "idle-freeze")
-            if reply == "busy":
+            if with_gui:
+                # Freeze RCA first, before changing the existing GUI admission.
+                # Waiting/disconnected links are not activity. Never close an
+                # ingress with an accepted or unclassified GUI connection.
+                reply = exchange("browser-freeze")
+                if reply == "busy":
+                    freeze_attempted = False
+                if reply != "ready":
+                    return False
+                fresh = read_agent()
+                if (not fresh or fresh["state"] != "idle"
+                        or (not snapshot and now_ms - max(ready_ms, fresh["last_activity_ms"] or ready_ms) < idle_ms)):
+                    return False
+                gui_touched = True
+                if gui_operation("freeze") != "clear":
+                    return False
+                # Stop new SSH admission before irreversible ingress/browser
+                # closure. Busy/unknown SSH preserves the existing GUI link.
+                ssh_touched = True
+                if not stop_ssh_ingress() or ssh_state(final=True) != "clear":
+                    return False
+                fresh = read_agent()
+                if not fresh or fresh["state"] != "idle" or gui_operation("connection_state") != "clear":
+                    return False
+                if not close_browser_access():
+                    return False
+                # The GUI is frozen and the ingress is confirmed closed.
+                # Reuse the original RCA clean-close and snapshot fence.
+                reply = exchange("snapshot-freeze")
+            else:
+                reply = exchange("snapshot-freeze" if snapshot else "idle-freeze")
+            if reply == "busy" and not with_gui:
                 freeze_attempted = False
-            if snapshot and reply == "draining":
+            if (snapshot or with_gui) and reply == "draining":
                 deadline = time.monotonic() + 10
                 # The native executor may be completing Browser.close while
                 # a poll times out. A lost poll does not undo our freeze.
@@ -220,15 +283,23 @@ def prepare_idle_stop(ready_ms, now_ms, known_failure, *, snapshot=False):
             if (not fresh or fresh["state"] != "idle"
                     or (not snapshot and now_ms - max(ready_ms, fresh["last_activity_ms"] or ready_ms) < idle_ms)):
                 return False
-        ssh_touched = True  # Restore even after a partially successful stop.
-        if not stop_ssh_ingress() or ssh_state(final=True) != "clear":
-            return False
+        if not ssh_touched:
+            ssh_touched = True  # Restore even after a partially successful stop.
+            if not stop_ssh_ingress() or ssh_state(final=True) != "clear":
+                return False
         if not known_failure:
             fresh = read_agent()
             if (not fresh or fresh["state"] != "idle"
                     or (not snapshot and int(time.time() * 1000) -
                     max(ready_ms, fresh["last_activity_ms"] or ready_ms) < idle_ms)
-                    or (snapshot and exchange("verify-frozen") != "ready")):
+                    or ((snapshot or with_gui) and exchange("verify-frozen") != "ready")):
+                return False
+        if with_gui:
+            if gui_operation("connection_state") != "clear":
+                return False
+            # Browser and its ingress are confirmed stopped by RCA; terminate
+            # display before declaring the cache-safe normal stop.
+            if gui_operation("stop") != "clear":
                 return False
         success = True
         return True
@@ -242,6 +313,9 @@ def prepare_idle_stop(ready_ms, now_ms, known_failure, *, snapshot=False):
                         failed.append("SSH")
                 except Exception:
                     unsafe_ssh = True
+            if gui_touched:
+                if gui_operation("release") != "clear":
+                    failed.append("GUI")
             if freeze_attempted:
                 try:
                     if exchange("release") != "released":
@@ -261,20 +335,25 @@ def hold_until(end_sec, ready_ms):
     failed = known_bootstrap_failure()
     last_busy_ms = ready_ms
     snapshot_attempted = False
+    previous_gui = "clear"
     while time.time() < end_sec:
         now_ms = int(time.time() * 1000)
         agent = {"state": "idle", "last_activity_ms": None} if failed else read_agent()
         ssh = ssh_state()
+        gui = gui_operation("connection_state")
+        if previous_gui != "clear":
+            last_busy_ms = now_ms  # conservative disconnect observation time
+        previous_gui = gui
         # Reserve a bounded portion of the existing hard lifetime for a
         # normal close and save. Never cut short active Shell/SSH/MCP work.
-        snapshot_due = (not snapshot_attempted and not failed and agent is not None and ssh == "clear"
+        snapshot_due = (not snapshot_attempted and not failed and agent is not None and ssh == "clear" and gui == "clear"
                 and os.getenv("SESSION_BROWSER_CACHE_READY") == "1"
                 and os.getenv("SESSION_TAILSCALE_HOSTNAME") == "session-ubuntu"
                 and 20 <= end_sec - time.time() <= 60
                 and (Path(os.environ["RUNNER_TEMP"]) / "session-rca" / "browser-data" / "browser-profile").is_dir())
-        if agent is None or agent["state"] != "idle" or ssh != "clear":
+        if agent is None or agent["state"] != "idle" or ssh != "clear" or gui != "clear":
             last_busy_ms = now_ms
-        idle_due = (agent is not None and agent["state"] == "idle" and ssh == "clear"
+        idle_due = (agent is not None and agent["state"] == "idle" and ssh == "clear" and gui == "clear"
                     and now_ms - max(ready_ms, last_busy_ms, agent["last_activity_ms"] or ready_ms) >= idle_ms)
         if idle_due or snapshot_due:
             try:
@@ -302,3 +381,15 @@ def hold_until(end_sec, ready_ms):
             last_busy_ms = int(time.time() * 1000)
         time.sleep(min(10, max(0, end_sec - time.time())))
     return "deadline"
+
+
+if __name__ == "__main__":
+    # Existing authorized RCA Shell returns only the current access status
+    # and verified temporary locator. Never start a tunnel directly.
+    import sys
+    if len(sys.argv) != 2 or sys.argv[1] not in ("browser-open", "browser-close", "browser-status"):
+        raise SystemExit("expected browser-open, browser-close or browser-status")
+    answer = exchange(sys.argv[1])
+    if answer is None:
+        raise SystemExit("Browser access outcome unknown; reconcile with browser-status")
+    print(answer)

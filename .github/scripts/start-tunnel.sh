@@ -1,15 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 service="${SESSION_SERVICE:-}"
 case "$service" in
   chrome) port=3000 ;;
   code-server) port=8080 ;;
   openlist) port=5244 ;;
+  ubuntu-browser)
+    port="${SESSION_BROWSER_GUI_PORT:-}"
+    [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) || { echo 'Invalid browser GUI loopback port' >&2; exit 1; }
+    umask 077
+    ;;
   *) echo 'Unknown tunnel service' >&2; exit 1 ;;
 esac
 
-# Only chrome and code-server require the email gate. OpenList handles its own
+# Chrome, Code Server and Ubuntu browser ingress require the email gate. OpenList handles its own
 # login and guest permissions, so its temporary Tunnel must allow public routes.
 allowed_mail=''
 if [[ "$service" != openlist ]]; then
@@ -63,7 +69,7 @@ locator_elapsed=0
 connection_seen=false
 for _ in $(seq 1 60); do
   kill -0 "$pid" 2>/dev/null || {
-    python3 .github/scripts/tunnel-diagnostics.py >&2 || true
+    python3 "$script_dir/tunnel-diagnostics.py" >&2 || true
     echo 'Cloudflare Tunnel exited before Ready' >&2
     exit 1
   }
@@ -101,13 +107,21 @@ for _ in $(seq 1 60); do
 done
 if [[ -z "$url" ]]; then
   printf 'Quick Tunnel readiness failed: elapsed=%ds locator_seen=%s\n' "$((SECONDS - tunnel_started))" "$locator_seen" >&2
-  python3 .github/scripts/tunnel-diagnostics.py >&2 || true
+  python3 "$script_dir/tunnel-diagnostics.py" >&2 || true
   echo 'Cloudflare Tunnel access check never became reachable' >&2
   exit 1
 fi
 printf 'Quick Tunnel HTTPS readiness after locator: %ds\n' "$((SECONDS - tunnel_started - locator_elapsed))"
 if [[ "$connection_seen" == false ]]; then
   echo 'Quick Tunnel connection registration marker not observed before Ready'
+fi
+if [[ "$service" == ubuntu-browser ]]; then
+  printf '%s\n' "$url" >"$RUNNER_TEMP/session-tunnel-url.tmp"
+  mv -- "$RUNNER_TEMP/session-tunnel-url.tmp" "$RUNNER_TEMP/session-tunnel-url"
+  # The RCA supervisor owns this foreground shell and cloudflared as a
+  # single process group. Never publish this locator to a Job summary.
+  wait "$pid"
+  exit $?
 fi
 printf '%s\n' "$url" >"$RUNNER_TEMP/session-tunnel-url"
 if [[ "$service" == openlist ]]; then

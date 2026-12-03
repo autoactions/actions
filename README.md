@@ -19,32 +19,25 @@ inspect the bootstrap step's `phase` and safe `reason` code (including HTTP
 status/rate limit and Release validation failures). It does not print raw
 exceptions, URLs, response bodies or credentials.
 
-### Shared Browser Profile (Spec #1119)
+### Ubuntu Browser Profile (Spec #1119)
 
-Chrome Session defaults to an independent browser using its original pinned
-image and disposable /config. It does not read or write the shared Cache
-and may run concurrently with Ubuntu. Choose profile_mode=shared for
-human-Agent collaboration. Currently Ubuntu (Agent) and shared Chrome
-(human) alternate exclusive access to the encrypted Shared Browser Profile
-using the existing Runner Chrome, Cache namespace and key. Ordinary Chrome and shared
-Chrome can coexist: the latter uses the generic global shared Session
-singleton, currently consumed only by Chrome. All Sessions still share the
-same four physical slots.
-A newer or unrecognized cached Profile is not opened by an older browser;
-an unsuccessful restore must not replace the previous snapshot.
-
-In shared Chrome's existing desktop menu, **Save and end Session** requests normal
-completion. Closing and reopening a browser window does not end the Session.
-Wait for the physical Run (including Cache save) to finish before starting
-Ubuntu. The existing cancellation path is emergency termination, not a
-guarantee of a new snapshot. Cache misses and failed saves do not guarantee
-login persistence. No extra tunnel, persistent service or key is introduced.
+Fixed Ubuntu alone restores and saves the existing encrypted Chrome Profile.
+Ordinary development does not start a browser or download the GUI image.
+The official Chrome DevTools MCP starts host Chrome on demand; the same
+display can be accessed through an OTP-protected temporary link only when
+human interaction is needed. The existing RCA admission gate prevents
+automated browser calls until ingress cleanup is confirmed.
+Normal stop freezes GUI, RCA and SSH admissions and confirms the browser's
+clean close before saving encrypted Cache. Forced termination, invalid restore
+or failed save preserves the previous successful snapshot.
+Independent Chrome Session always uses a disposable /config, never the Ubuntu
+Profile. It can coexist with Ubuntu and occupies one of the existing four slots.
 
 ### Chrome startup
 
 After the signed Claim, Chrome downloads its pinned Docker image and verified
-cloudflared binary concurrently with any encrypted Profile restore. The GUI
-waits for the image and Profile; the existing protected Tunnel waits for the
+cloudflared binary concurrently. The GUI
+waits for the image; the existing protected Tunnel waits for the
 binary and local GUI, then Ready still requires the HTTPS access check.
 Startup logs report download, verification, locator, observed connection registration
 and HTTPS readiness timing

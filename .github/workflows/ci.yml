@@ -140,7 +140,17 @@ jobs:
           # Verify no native login page/auth challenge survives.
           ! curl --silent --max-time 5 -D - -o /dev/null "http://127.0.0.1:$PORT/" | grep -Eiq '^www-authenticate:'
 
-      - name: Verify independent Chrome never mounts shared Profile; smoke shared mode
+      - name: Smoke fixed Ubuntu host Chrome display beside independent Chrome
+        if: ${{ matrix.service == 'chrome' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          before="$(docker inspect -f '{{.Id}}' session-chrome)"
+          python3 tests/smoke_ubuntu_browser_gui.py
+          test "$(docker inspect -f '{{.Id}}' session-chrome)" = "$before"
+          test "$(docker inspect -f '{{.State.Running}}' session-chrome)" = true
+
+      - name: Verify disposable Chrome never mounts Ubuntu Profile
         if: ${{ matrix.service == 'chrome' }}
         shell: bash
         run: |
@@ -149,18 +159,6 @@ jobs:
           test ! -e "$RUNNER_TEMP/session-browser-cache"
           docker inspect session-chrome --format '{{range .Mounts}}{{println .Destination}}{{end}}' > "$RUNNER_TEMP/chrome-mounts"
           if grep -Ex "/(shared-profile|opt/google/chrome)" "$RUNNER_TEMP/chrome-mounts"; then exit 1; fi
-          docker rm -f session-chrome >/dev/null
-          # Preserve the independent container's old /config only in this smoke.
-          # Shared mode must start in a fresh private directory like a real Job.
-          smoke="$(mktemp -d)"
-          chmod 700 "$smoke"
-          export RUNNER_TEMP="$smoke" SESSION_BROWSER_PROFILE_MODE=shared
-          trap 'docker rm -f session-chrome >/dev/null 2>&1 || true; rm -rf -- "$smoke"' EXIT
-          bash .github/scripts/start-chrome.sh
-          docker inspect session-chrome --format '{{range .Mounts}}{{println .Destination}}{{end}}' | grep -Fx /shared-profile
-          GITHUB_OUTPUT="$smoke/close-output" python3 .github/scripts/chrome_profile_session.py close
-          grep -Fx closed=1 "$smoke/close-output"
-          test -z "$(docker ps -aq --filter name=^/session-chrome$)"
 
       - name: Remove transient local service
         if: always()
