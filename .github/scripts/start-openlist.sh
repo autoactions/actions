@@ -58,12 +58,16 @@ try:
             raise ValueError("read-only schema inspection unavailable")
         return result.stdout.strip()
 
-    if read("SELECT COUNT(*) FROM information_schema.schemata "
-            "WHERE schema_name='" + name + "'") != "1":
+    # Both read-only checks use one connection and verified TLS handshake.
+    # The first result is the schema count, followed by zero or more objects.
+    results = read("SELECT COUNT(*) FROM information_schema.schemata "
+                   "WHERE schema_name='" + name + "'; "
+                   "SELECT table_name, table_type FROM information_schema.tables "
+                   "WHERE table_schema='" + name + "' ORDER BY table_name LIMIT 257").splitlines()
+    if not results or results[0] != "1":
         raise ValueError("target schema does not exist")
     # Treat all views as unexpected, even if they have OpenList-like names.
-    rows = read("SELECT table_name, table_type FROM information_schema.tables "
-                "WHERE table_schema='" + name + "' ORDER BY table_name LIMIT 257").splitlines()
+    rows = results[1:]
     if len(rows) > 256:
         raise ValueError("too many database objects")
     tables = []
@@ -128,6 +132,8 @@ docker run --detach --rm --name session-openlist \
   --env OPENLIST_ADMIN_PASSWORD \
   --env 'SSL_CERT_FILE=/opt/openlist/data/database-ca.pem' \
   "$image" >/dev/null
+printf 'OpenList container launch: %ds\n' "$((SECONDS - service_started))"
+http_started=$SECONDS
 ready=false
 for _ in $(seq 1 45); do
   if curl --fail --silent --max-time 2 http://127.0.0.1:5244/ >/dev/null; then
@@ -136,7 +142,12 @@ for _ in $(seq 1 45); do
   fi
   sleep 2
 done
-test "$ready" = true
+if [[ "$ready" != true ]]; then
+  printf 'OpenList local HTTP readiness failed: %ds\n' "$((SECONDS - http_started))" >&2
+  exit 1
+fi
+printf 'OpenList local HTTP readiness: %ds\n' "$((SECONDS - http_started))"
+login_started=$SECONDS
 # Ready must mean the configured ephemeral admin can actually log in.
 python3 - <<'PY'
 import json
@@ -166,5 +177,6 @@ for attempt in range(10):
 else:
     raise SystemExit("OpenList admin login verification failed")
 PY
+printf 'OpenList admin login verification: %ds\n' "$((SECONDS - login_started))"
 printf 'OpenList service and admin login: %ds\n' "$((SECONDS - service_started))"
 printf 'OpenList total local startup: %ds\n' "$((SECONDS - startup_started))"
