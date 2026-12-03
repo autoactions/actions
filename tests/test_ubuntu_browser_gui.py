@@ -74,6 +74,63 @@ class DisplayTests(unittest.TestCase):
                     display.close()
             self.assertFalse(display.profile.with_suffix(".clean-close").exists())
 
+    def test_prelaunch_config_failure_preserves_clean_profile_and_recovers(self):
+        # Fail during real config file creation, before Docker run. No new
+        # Profile writer could have started; both empty and restored Profiles
+        # must be usable after closing the failed handoff.
+        for restored in (False, True):
+            with self.subTest(restored=restored), tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {"RUNNER_TEMP": root}):
+                display = gui.ManualBrowser()
+                display.profile.mkdir(parents=True, mode=0o700)
+                display.profile.parent.chmod(0o700)
+                display.root.parent.chmod(0o700)
+                if restored:
+                    (display.profile / "Last Version").write_text("158.0.8127.36")
+                    gui.mark_closed(display.profile)
+                with patch.object(display, "container", return_value=None), patch.object(gui, "run", return_value="Google Chrome 158.0.8127.36") as command, patch.object(gui.subprocess, "run"), patch.object(Path, "write_text", side_effect=OSError("synthetic config write failure")):
+                    with self.assertRaisesRegex(OSError, "synthetic config write failure"):
+                        display.start()
+                    self.assertFalse(any(c.args[:2] == ("docker", "run") for c in command.call_args_list))
+                    self.assertEqual(display.close(), {"state": "absent"})
+                self.assertFalse(display.root.exists())
+                self.assertEqual(gui.clean_evidence(display.profile), restored)
+
+    def test_unknown_launch_preserves_fence_and_does_not_recreate_marker(self):
+        for restored in (False, True):
+            with self.subTest(restored=restored), tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {"RUNNER_TEMP": root}):
+                display = gui.ManualBrowser()
+                display.profile.mkdir(parents=True, mode=0o700)
+                display.profile.parent.chmod(0o700)
+                display.root.parent.chmod(0o700)
+                if restored:
+                    (display.profile / "Last Version").write_text("158.0.8127.36")
+                    gui.mark_closed(display.profile)
+                def command(*args, **kwargs):
+                    if args[:2] == ("docker", "run"):
+                        raise subprocess.TimeoutExpired(args, 30)
+                    return "Google Chrome 158.0.8127.36"
+                with patch.object(display, "container", return_value=None), patch.object(gui, "run", side_effect=command), patch.object(gui.subprocess, "run"):
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        display.start()
+                    with self.assertRaises(ValueError):
+                        display.close()
+                self.assertTrue(display.root.exists())
+                self.assertFalse(gui.clean_evidence(display.profile))
+
+    def test_recover_existing_prelaunch_root_with_intact_close_evidence(self):
+        # Compatibility with a partial configuration from the previous
+        # implementation; no marker is manufactured during recovery.
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {"RUNNER_TEMP": root}):
+            display = gui.ManualBrowser()
+            display.profile.mkdir(parents=True, mode=0o700)
+            display.root.mkdir(mode=0o700)
+            (display.profile / "Last Version").write_text("158.0.8127.36")
+            gui.mark_closed(display.profile)
+            with patch.object(display, "container", return_value=None):
+                self.assertEqual(display.recover(), {"state": "absent"})
+            self.assertFalse(display.root.exists())
+            self.assertTrue(gui.clean_evidence(display.profile))
+
     def test_recovery_refuses_live_former_ingress(self):
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {"RUNNER_TEMP": root}):
             display = gui.ManualBrowser()

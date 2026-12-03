@@ -111,6 +111,9 @@ def mark_closed(profile):
 class ManualBrowser:
     def __init__(self):
         self.root = Path(os.environ["RUNNER_TEMP"]) / "session-rca" / "browser-gui"
+        # Prepare configuration outside the only directory ever mounted by
+        # Docker. A leftover staging directory cannot have had a writer.
+        self.staging = self.root.with_name("browser-gui-preparing")
         self.profile = self.root.parent / "browser-data" / "browser-profile"
         # Stable across RCA restarts; isolated fixtures cannot select a live Session.
         self.name = "session-ubuntu-browser-" + hashlib.sha256(os.fsencode(self.root)).hexdigest()[:16]
@@ -208,15 +211,14 @@ class ManualBrowser:
     def start(self):
         if self.container() is not None:
             return self.status()
-        if self.root.exists():
+        if os.path.lexists(self.root) or os.path.lexists(self.staging):
             raise ValueError("manual browser path already occupied; reconcile before start")
         self.prepare_profile()
         print("Preparing pinned browser GUI image", file=sys.stderr, flush=True)
         subprocess.run(["bash", str(CHROME_SCRIPT), "prepare"],
                        timeout=180, check=True, stdout=sys.stderr)
-        private_directory(self.root)
-        config = self.root / "config"
-        wm = config / ".config" / "openbox"
+        private_directory(self.staging)
+        wm = self.staging / "config" / ".config" / "openbox"
         wm.mkdir(parents=True)
         # Keep the pinned image's existing sandbox boundary, without its
         # wrapped-chrome lock cleanup or automatic app restarts.
@@ -230,6 +232,12 @@ class ManualBrowser:
             '<?xml version="1.0" encoding="UTF-8"?>\n'
             '<openbox_menu xmlns="http://openbox.org/3.4/menu">'
             '<menu id="root-menu" label="Browser"/></openbox_menu>\n')
+        # Resolve all fallible preparation before publishing the launch
+        # intent. Once the staging tree becomes the mount root, absence
+        # of a container alone cannot establish whether Chrome wrote.
+        pinned_image = image()
+        self.staging.rename(self.root)
+        config = self.root / "config"
         # Invalidate the previous writer before any possible new writer.
         self.profile.with_suffix(".clean-close").unlink(missing_ok=True)
         print("Starting manual Chrome and Selkies", file=sys.stderr, flush=True)
@@ -243,7 +251,7 @@ class ManualBrowser:
             "--mount", f"type=bind,source={config},target=/config",
             "--mount", f"type=bind,source={self.profile},target=/profile",
             "--mount", f"type=bind,source={CHROME},target={CHROME},readonly",
-            image(), timeout=30)
+            pinned_image, timeout=30)
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             info = self.container()
@@ -375,14 +383,26 @@ class ManualBrowser:
             private_directory(self.root)
             shutil.rmtree(self.root)
 
+    def remove_staging(self):
+        if os.path.lexists(self.staging):
+            private_directory(self.staging)
+            shutil.rmtree(self.staging)
+
     def close(self):
         info = self.container()
         if info is None:
-            state = self.status()
             if self.profile.exists() and (os.path.lexists(self.profile / "SingletonLock")
                     or (any(self.profile.iterdir()) and not clean_evidence(self.profile))):
                 raise ValueError("previous Profile writer close not confirmed")
-            return state
+            # No Docker command ever mounts the staging directory. A mount
+            # root, by contrast, is ambiguous unless the previous writer's
+            # untouched clean-close evidence still exists (before invalidation).
+            if os.path.lexists(self.root):
+                if not clean_evidence(self.profile):
+                    raise ValueError("manual browser exit not reconciled")
+                self.remove_root()
+            self.remove_staging()
+            return self.status()
         self.profile.with_suffix(".clean-close").unlink(missing_ok=True)
         # The caller must have revoked the ingress; block new GUI connections
         # and wait for existing accepted connections to disappear.
@@ -411,6 +431,7 @@ class ManualBrowser:
         if os.path.lexists(self.profile / "SingletonLock"):
             raise ValueError("browser Profile remains locked")
         self.remove_root()
+        self.remove_staging()
         mark_closed(self.profile)
         return self.status()
 
@@ -451,6 +472,7 @@ class ManualBrowser:
             self.profile.with_suffix(".clean-close").unlink(missing_ok=True)
             self.remove_container(info)
             self.remove_root()
+        self.remove_staging()
         return self.status()
 
 
