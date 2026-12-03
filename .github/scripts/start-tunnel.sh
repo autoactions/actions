@@ -26,9 +26,14 @@ unset OWNER_EMAIL
 
 # Official immutable cloudflared 2026.10.3 linux-amd64 with protected Quick Tunnel support.
 binary="$RUNNER_TEMP/cloudflared"
-curl --fail --location --proto '=https' --retry 3 --silent --show-error --tlsv1.2 \
-  'https://github.com/cloudflare/cloudflared/releases/download/2026.10.3/cloudflared-linux-amd64' \
-  --output "$binary"
+prepare_started=$SECONDS
+if [[ "$service" != chrome || ! -f "$binary" ]]; then
+  curl --fail --location --proto '=https' --retry 3 --silent --show-error --tlsv1.2 \
+    'https://github.com/cloudflare/cloudflared/releases/download/2026.10.3/cloudflared-linux-amd64' \
+    --output "$binary"
+  printf 'Cloudflared download: %ds\n' "$((SECONDS - prepare_started))"
+fi
+verify_started=$SECONDS
 printf '%s  %s\n' '053b80b0a23031a038fdbf3c073f59f82b8f1f152aa67971d7383ffafc0dbab0' "$binary" |
   sha256sum --check --status
 chmod 0700 "$binary"
@@ -38,7 +43,13 @@ if [[ "$service" != openlist ]]; then
   "$binary" tunnel --help 2>&1 | grep -F -- '--allowed-mail' >/dev/null
 fi
 
+printf 'Cloudflared verification: %ds\n' "$((SECONDS - verify_started))"
+if [[ "${1:-}" == prepare ]]; then
+  exit 0
+fi
+
 log="$RUNNER_TEMP/session-tunnel.log"
+tunnel_started=$SECONDS
 if [[ "$service" == openlist ]]; then
   "$binary" tunnel --no-autoupdate --url "http://127.0.0.1:$port" >"$log" 2>&1 &
 else
@@ -47,10 +58,22 @@ fi
 pid=$!
 printf '%s\n' "$pid" >"$RUNNER_TEMP/session-tunnel.pid"
 url=''
+locator_seen=false
+locator_elapsed=0
+connection_seen=false
 for _ in $(seq 1 60); do
   kill -0 "$pid" 2>/dev/null || { echo 'Cloudflare Tunnel exited before Ready' >&2; exit 1; }
+  if [[ "$connection_seen" == false ]] && grep -Fq 'Registered tunnel connection' "$log"; then
+    connection_seen=true
+    printf 'Quick Tunnel connection registered (observed): %ds\n' "$((SECONDS - tunnel_started))"
+  fi
   candidate="$(grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' "$log" | head -n 1 || true)"
   if [[ -n "$candidate" ]]; then
+    if [[ "$locator_seen" == false ]]; then
+      locator_seen=true
+      locator_elapsed=$((SECONDS - tunnel_started))
+      printf 'Quick Tunnel locator available: %ds\n' "$locator_elapsed"
+    fi
     if [[ "$service" == openlist ]]; then
       # A public Tunnel is Ready only when the actual OpenList public API is
       # reachable anonymously. An OTP redirect or generic HTTP 200 cannot pass.
@@ -73,8 +96,13 @@ for _ in $(seq 1 60); do
   sleep 2
 done
 if [[ -z "$url" ]]; then
+  printf 'Quick Tunnel readiness failed: elapsed=%ds locator_seen=%s\n' "$((SECONDS - tunnel_started))" "$locator_seen" >&2
   echo 'Cloudflare Tunnel access check never became reachable' >&2
   exit 1
+fi
+printf 'Quick Tunnel HTTPS readiness after locator: %ds\n' "$((SECONDS - tunnel_started - locator_elapsed))"
+if [[ "$connection_seen" == false ]]; then
+  echo 'Quick Tunnel connection registration marker not observed before Ready'
 fi
 printf '%s\n' "$url" >"$RUNNER_TEMP/session-tunnel-url"
 if [[ "$service" == openlist ]]; then

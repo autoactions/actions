@@ -39,3 +39,14 @@ Wait for the physical Run (including Cache save) to finish before starting
 Ubuntu. The existing cancellation path is emergency termination, not a
 guarantee of a new snapshot. Cache misses and failed saves do not guarantee
 login persistence. No extra tunnel, persistent service or key is introduced.
+
+### Chrome startup
+
+After the signed Claim, Chrome downloads its pinned Docker image and verified
+cloudflared binary concurrently with any encrypted Profile restore. The GUI
+waits for the image and Profile; the existing protected Tunnel waits for the
+binary and local GUI, then Ready still requires the HTTPS access check.
+Startup logs report download, verification, locator, observed connection registration
+and HTTPS readiness timing
+without printing the locator or email. Preparation failure prevents Ready;
+there is no background prewarming between Sessions.

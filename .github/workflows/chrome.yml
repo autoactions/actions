@@ -67,6 +67,12 @@ jobs:
         run: python3 .github/scripts/session_action.py start
       - name: Claim pinned GitHub physical Run
         run: python3 .github/scripts/session_action.py claim
+      - name: Begin parallel Chrome startup downloads
+        shell: bash
+        env:
+          SESSION_SERVICE: chrome
+          OWNER_EMAIL: ${{ vars.OWNER_EMAIL }}
+        run: bash .github/scripts/prepare-chrome-startup.sh launch
       - name: Prepare shared browser Cache
         id: browser_cache
         if: ${{ inputs.profile_mode == 'shared' }}
@@ -95,13 +101,17 @@ jobs:
         run: python3 .github/scripts/session_browser_cache.py restore
       - name: Start loopback-only chrome service
         shell: bash
-        run: bash .github/scripts/start-chrome.sh
+        run: |
+          bash .github/scripts/prepare-chrome-startup.sh wait image
+          bash .github/scripts/start-chrome.sh
       - name: Start Cloudflare Tunnel and verify HTTPS route
         shell: bash
         env:
           SESSION_SERVICE: chrome
           OWNER_EMAIL: ${{ vars.OWNER_EMAIL }}
-        run: bash .github/scripts/start-tunnel.sh
+        run: |
+          bash .github/scripts/prepare-chrome-startup.sh wait tunnel
+          bash .github/scripts/start-tunnel.sh
       - name: Signed Ready after local service health check
         run: python3 .github/scripts/session_action.py ready
       - name: Hold until Runner-local lifetime or GitHub cancellation

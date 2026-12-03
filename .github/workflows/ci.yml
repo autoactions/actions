@@ -79,9 +79,31 @@ jobs:
       - name: Verify actual Session launch script shell syntax
         shell: bash
         run: bash -n .github/scripts/start-*.sh
+      - name: Begin Chrome startup downloads in the same Runner
+        if: ${{ matrix.service == 'chrome' }}
+        shell: bash
+        env:
+          SESSION_SERVICE: chrome
+          OWNER_EMAIL: ci@example.com
+        run: bash .github/scripts/prepare-chrome-startup.sh launch
+      - name: Await preloaded Chrome image
+        if: ${{ matrix.service == 'chrome' }}
+        shell: bash
+        run: bash .github/scripts/prepare-chrome-startup.sh wait image
       - name: Start the same local service script used by the Session
         shell: bash
         run: bash ".github/scripts/start-${{ matrix.service }}.sh"
+      - name: Await and verify preloaded cloudflared without opening a Tunnel
+        if: ${{ matrix.service == 'chrome' }}
+        shell: bash
+        env:
+          SESSION_SERVICE: chrome
+          OWNER_EMAIL: ci@example.com
+        run: |
+          bash .github/scripts/prepare-chrome-startup.sh wait tunnel
+          bash .github/scripts/start-tunnel.sh prepare
+          test ! -e "$RUNNER_TEMP/session-tunnel.pid"
+          test ! -e "$RUNNER_TEMP/session-tunnel-url"
       - name: Ensure no service listens on wildcard/public addresses
         shell: bash
         env:
