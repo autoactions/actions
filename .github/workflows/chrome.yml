@@ -28,7 +28,7 @@ on:
         default: explicit
         required: false
       profile_mode:
-        description: Independent browser (default) or share the fixed Ubuntu browser Profile
+        description: Independent browser (default) or Shared Browser Profile for human-Agent collaboration
         type: choice
         options:
           - independent

@@ -19,14 +19,14 @@ inspect the bootstrap step's `phase` and safe `reason` code (including HTTP
 status/rate limit and Release validation failures). It does not print raw
 exceptions, URLs, response bodies or credentials.
 
-### Shared Chrome Profile (Spec #1119)
+### Shared Browser Profile (Spec #1119)
 
 Chrome Session defaults to an independent browser using its original pinned
 image and disposable /config. It does not read or write the shared Cache
-and may run concurrently with Ubuntu. Choose profile_mode=shared only for
-human login/CAPTCHA handoff to the fixed Ubuntu browser. Shared Chrome and
-Ubuntu alternate access to the same encrypted browser Profile using the
-existing Runner Chrome, Cache namespace and key. Ordinary Chrome and shared
+and may run concurrently with Ubuntu. Choose profile_mode=shared for
+human-Agent collaboration. Currently Ubuntu (Agent) and shared Chrome
+(human) alternate exclusive access to the encrypted Shared Browser Profile
+using the existing Runner Chrome, Cache namespace and key. Ordinary Chrome and shared
 Chrome can coexist: the latter uses the generic global shared Session
 singleton, currently consumed only by Chrome. All Sessions still share the
 same four physical slots.
