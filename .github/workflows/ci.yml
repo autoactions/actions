@@ -13,6 +13,11 @@ on:
 permissions:
   contents: read
 
+# Supersede obsolete PR validations only; each main SHA keeps its own receipt.
+concurrency:
+  group: static-workflow-contract-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   actionlint:
     runs-on: ubuntu-latest
