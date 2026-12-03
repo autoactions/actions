@@ -50,3 +50,14 @@ Startup logs report download, verification, locator, observed connection registr
 and HTTPS readiness timing
 without printing the locator or email. Preparation failure prevents Ready;
 there is no background prewarming between Sessions.
+
+### Ubuntu and Windows startup
+
+Optional CLI installation runs on the same disposable Runner alongside independent
+startup steps. Ubuntu overlaps Cache restore and Tailnet enrollment; Windows
+overlaps Tailnet enrollment. Both wait for the bounded optional install before
+loading any CLI Secret as required by Spec #93. Known optional failures do not
+prevent authentication or Ready; an unknown installer state skips credential
+activation, preserving SSH/RDP readiness. The installer receives no CLI credentials.
+Ubuntu retains Chinese fonts and local Profile restore while its own managed
+Chrome remains supported.

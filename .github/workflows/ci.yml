@@ -22,6 +22,8 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Begin optional Ubuntu CLI installation in a separate step
+        run: python3 .github/scripts/session_cli_prepare.py start
       - name: Validate GitHub Workflow syntax and expressions
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 .github/workflows/*.yml
       - name: Test shared GitHub OIDC and bounded Session protocol
@@ -47,6 +49,8 @@ jobs:
             echo 'Tunnel started without an allowed recipient' >&2
             exit 1
           fi
+      - name: Verify cross-step Ubuntu CLI installation receipt
+        run: python3 .github/scripts/session_cli_prepare.py wait
       - name: Check Ubuntu Runner password SSH prerequisites (read-only)
         shell: bash
         run: |
@@ -574,6 +578,9 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Begin optional Windows CLI installation in a separate step
+        shell: pwsh
+        run: python .github/scripts/session_cli_prepare.py start
       - name: Test Python Session protocol on a real Windows Runner
         shell: pwsh
         run: |
@@ -640,6 +647,9 @@ jobs:
           }
           Write-Output "Windows prerequisites passed; SSH was NOT enabled"
 
+      - name: Verify cross-step Windows CLI installation receipt
+        shell: pwsh
+        run: python .github/scripts/session_cli_prepare.py wait
       - name: Verify fresh Windows PowerShell CLI credentials using synthetic values
         shell: pwsh
         env:
