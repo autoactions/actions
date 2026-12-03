@@ -265,7 +265,7 @@ jobs:
           OWNER_EMAIL: ''
         run: |
           set -euo pipefail
-          kill "$(cat "$RUNNER_TEMP/session-tunnel.pid")" 2>/dev/null || true
+          python3 -c 'import sys; sys.path.insert(0, ".github/scripts"); from session_tunnel import stop_tunnel; stop_tunnel()'
           mkdir -p "$RUNNER_TEMP/tunnel-fixture/api/public"
           printf '%s\n' '{"code":200,"message":"success","data":{"fixture":"openlist"}}' \
             > "$RUNNER_TEMP/tunnel-fixture/api/public/settings"

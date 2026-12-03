@@ -55,62 +55,114 @@ if [[ "${1:-}" == prepare ]]; then
 fi
 
 log="$RUNNER_TEMP/session-tunnel.log"
-tunnel_started=$SECONDS
-if [[ "$service" == openlist ]]; then
-  "$binary" tunnel --no-autoupdate --url "http://127.0.0.1:$port" >"$log" 2>&1 &
-else
-  "$binary" tunnel --no-autoupdate --url "http://127.0.0.1:$port" --allowed-mail "$allowed_mail" >"$log" 2>&1 &
+# One budget for allocation, backoff and HTTPS readiness, not one per attempt.
+deadline=$((SECONDS + 120))
+if [[ "$service" != ubuntu-browser ]] && { [[ -n "${DURATION_MINUTES:-}" ]] || [[ -e "$RUNNER_TEMP/session-action-start" ]]; }; then
+  # Reuse the actual Job's start and validated duration. CI fixtures have neither.
+  remaining="$(PYTHONPATH="$script_dir" python3 -c 'import time; from session_action import recorded_start, session_duration_minutes; print(recorded_start() + 60 * session_duration_minutes() - int(time.time()))')"
+  if (( remaining < 120 )); then
+    deadline=$((SECONDS + remaining))
+  fi
 fi
-pid=$!
-printf '%s\n' "$pid" >"$RUNNER_TEMP/session-tunnel.pid"
-url=''
-locator_seen=false
-locator_elapsed=0
-connection_seen=false
-for _ in $(seq 1 60); do
-  kill -0 "$pid" 2>/dev/null || {
-    python3 "$script_dir/tunnel-diagnostics.py" >&2 || true
-    echo 'Cloudflare Tunnel exited before Ready' >&2
-    exit 1
-  }
-  if [[ "$connection_seen" == false ]] && grep -Fq 'Registered tunnel connection' "$log"; then
-    connection_seen=true
-    printf 'Quick Tunnel connection registered (observed): %ds\n' "$((SECONDS - tunnel_started))"
-  fi
-  candidate="$(grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' "$log" | head -n 1 || true)"
-  if [[ -n "$candidate" ]]; then
-    if [[ "$locator_seen" == false ]]; then
-      locator_seen=true
-      locator_elapsed=$((SECONDS - tunnel_started))
-      printf 'Quick Tunnel locator available: %ds\n' "$locator_elapsed"
-    fi
-    if [[ "$service" == openlist ]]; then
-      # A public Tunnel is Ready only when the actual OpenList public API is
-      # reachable anonymously. An OTP redirect or generic HTTP 200 cannot pass.
-      if curl --fail --silent --show-error --max-time 4 "$candidate/api/public/settings" 2>/dev/null |
-        python3 -c 'import json,sys; r=json.load(sys.stdin); sys.exit(0 if isinstance(r,dict) and r.get("code")==200 and isinstance(r.get("data"),dict) else 1)' 2>/dev/null; then
-        url="$candidate"
-        break
+# Ubuntu GUI is additionally bounded by the existing RCA opening deadline and
+# managed process group; its private RUNNER_TEMP is not the Job's RUNNER_TEMP.
+rm -f -- "$RUNNER_TEMP/session-tunnel-url" "$RUNNER_TEMP/session-tunnel-url.tmp"
+tunnel_started=$SECONDS
+wait_ready() {
+  while (( SECONDS < deadline )); do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      local exit_status=0
+      wait "$pid" || exit_status=$?
+      rm -f -- "$RUNNER_TEMP/session-tunnel.pid" || return 1
+      python3 "$script_dir/tunnel-diagnostics.py" >&2 || true
+      # Match the pinned cloudflared's explicit provisioning rejection, not a
+      # generic 429, DNS/network error, or an already allocated tunnel.
+      if [[ "$exit_status" == 1 && "$locator_seen" == false && "$connection_seen" == false ]] &&
+        ! grep -Eq 'https://[a-z0-9-]+\.trycloudflare\.com|Registered tunnel connection' "$log" &&
+        grep -Eq '(^|[[:space:]])quick tunnel provisioning failed with status 429(:|[[:space:]]*$)' "$log"; then
+        return 42
       fi
-    else
-      # Protected sessions must redirect anonymous GETs to the OTP broker.
-      headers="$RUNNER_TEMP/session-tunnel-headers"
-      status="$(curl --silent --show-error --max-time 4 --dump-header "$headers" --output /dev/null --write-out '%{http_code}' "$candidate/" 2>/dev/null || true)"
-      location="$(awk 'tolower($1) == "location:" { gsub(/\r/, "", $2); print $2 }' "$headers" 2>/dev/null | tail -n 1 || true)"
-      if [[ "$status" == 302 && "$location" == https://login.trycloudflare.com/authorize\?* ]]; then
-        url="$candidate"
-        break
+      echo 'Cloudflare Tunnel exited before Ready' >&2
+      return 1
+    fi
+    local probe_timeout=$((deadline - SECONDS))
+    (( probe_timeout <= 4 )) || probe_timeout=4
+    (( probe_timeout > 0 )) || break
+    if [[ "$connection_seen" == false ]] && grep -Fq 'Registered tunnel connection' "$log"; then
+      connection_seen=true
+      printf 'Quick Tunnel connection registered (observed): %ds\n' "$((SECONDS - tunnel_started))"
+    fi
+    candidate="$(grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' "$log" | head -n 1 || true)"
+    if [[ -n "$candidate" ]]; then
+      if [[ "$locator_seen" == false ]]; then
+        locator_seen=true
+        locator_elapsed=$((SECONDS - tunnel_started))
+        printf 'Quick Tunnel locator available: %ds\n' "$locator_elapsed"
+      fi
+      if [[ "$service" == openlist ]]; then
+        # A public Tunnel is Ready only when the actual OpenList public API is
+        # reachable anonymously. An OTP redirect or generic HTTP 200 cannot pass.
+        if curl --fail --silent --show-error --max-time "$probe_timeout" "$candidate/api/public/settings" 2>/dev/null |
+          python3 -c 'import json,sys; r=json.load(sys.stdin); sys.exit(0 if isinstance(r,dict) and r.get("code")==200 and isinstance(r.get("data"),dict) else 1)' 2>/dev/null &&
+          (( SECONDS < deadline )) && kill -0 "$pid" 2>/dev/null; then
+          url="$candidate"
+          return 0
+        fi
+      else
+        # Protected sessions must redirect anonymous GETs to the OTP broker.
+        headers="$RUNNER_TEMP/session-tunnel-headers"
+        : >"$headers" || return 1
+        status="$(curl --silent --show-error --max-time "$probe_timeout" --dump-header "$headers" --output /dev/null --write-out '%{http_code}' "$candidate/" 2>/dev/null || true)"
+        location="$(awk 'tolower($1) == "location:" { gsub(/\r/, "", $2); print $2 }' "$headers" 2>/dev/null | tail -n 1 || true)"
+        if [[ "$status" == 302 && "$location" == https://login.trycloudflare.com/authorize\?* ]] &&
+          (( SECONDS < deadline )) && kill -0 "$pid" 2>/dev/null; then
+          url="$candidate"
+          return 0
+        fi
       fi
     fi
-  fi
-  sleep 2
-done
-if [[ -z "$url" ]]; then
+    local pause=$((deadline - SECONDS))
+    (( pause <= 2 )) || pause=2
+    if (( pause > 0 )); then sleep "$pause"; fi
+  done
   printf 'Quick Tunnel readiness failed: elapsed=%ds locator_seen=%s\n' "$((SECONDS - tunnel_started))" "$locator_seen" >&2
   python3 "$script_dir/tunnel-diagnostics.py" >&2 || true
   echo 'Cloudflare Tunnel access check never became reachable' >&2
-  exit 1
-fi
+  return 1
+}
+
+for attempt in 1 2 3; do
+  if (( SECONDS >= deadline )); then
+    echo 'Quick Tunnel startup budget exhausted' >&2
+    exit 1
+  fi
+  url=''
+  locator_seen=false
+  locator_elapsed=0
+  connection_seen=false
+  if [[ "$service" == openlist ]]; then
+    "$binary" tunnel --no-autoupdate --url "http://127.0.0.1:$port" >"$log" 2>&1 &
+  else
+    "$binary" tunnel --no-autoupdate --url "http://127.0.0.1:$port" --allowed-mail "$allowed_mail" >"$log" 2>&1 &
+  fi
+  pid=$!
+  printf '%s\n' "$pid" >"$RUNNER_TEMP/session-tunnel.pid"
+  result=0
+  wait_ready || result=$?
+  if (( result == 0 )); then break; fi
+  if (( result != 42 )); then exit 1; fi
+  if (( attempt == 3 )); then
+    echo 'Quick Tunnel provisioning rate limited; attempts exhausted' >&2
+    exit 1
+  fi
+  delay=$((15 * attempt + RANDOM % 3))
+  if (( SECONDS + delay >= deadline )); then
+    echo 'Quick Tunnel provisioning rate limited; insufficient startup budget' >&2
+    exit 1
+  fi
+  printf 'Quick Tunnel provisioning rate limited; retry %d/2 after %ds\n' "$attempt" "$delay" >&2
+  sleep "$delay"
+done
 printf 'Quick Tunnel HTTPS readiness after locator: %ds\n' "$((SECONDS - tunnel_started - locator_elapsed))"
 if [[ "$connection_seen" == false ]]; then
   echo 'Quick Tunnel connection registration marker not observed before Ready'
