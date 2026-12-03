@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import signal
+import select
 import stat
 import subprocess
 import sys
@@ -10,6 +11,8 @@ import time
 from session_browser_cache import session_paths, private_directory, validate_browser_version, chrome_version, output
 
 CONTAINER = "session-chrome"
+TUNNEL_TERM_TIMEOUT_MS = 5000
+TUNNEL_KILL_TIMEOUT_MS = 3000
 
 
 def docker(*args, **kwargs):
@@ -59,13 +62,33 @@ def stop_tunnel():
     pid = tunnel_pid()
     if pid is None:
         return
-    os.kill(pid, signal.SIGTERM)
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        if tunnel_stopped():
-            return
-        time.sleep(.1)
-    raise ValueError("GUI ingress still active")
+    # Disconnecting the temporary ingress must not depend on a live GUI
+    # WebSocket completing cloudflared's graceful drain. Only the tunnel
+    # process may be killed; Chrome must still close and flush normally.
+    try:
+        fd = os.pidfd_open(pid)
+    except ProcessLookupError:
+        return
+    try:
+        if tunnel_pid() != pid:
+            if tunnel_stopped():
+                return
+            raise ValueError("tunnel identity changed")
+        poll = select.poll()
+        poll.register(fd, select.POLLIN)
+        for sig, timeout in ((signal.SIGTERM, TUNNEL_TERM_TIMEOUT_MS),
+                             (signal.SIGKILL, TUNNEL_KILL_TIMEOUT_MS)):
+            try:
+                signal.pidfd_send_signal(fd, sig)
+            except ProcessLookupError:
+                return
+            if poll.poll(timeout):
+                return
+            if sig == signal.SIGTERM:
+                print("Chrome Session: tunnel drain exceeded grace; stopping ingress process", flush=True)
+        raise ValueError("GUI ingress still active")
+    finally:
+        os.close(fd)
 
 
 def profile_path():
