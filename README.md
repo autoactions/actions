@@ -70,3 +70,13 @@ container launch, local HTTP readiness and admin login verification. Local
 HTTP readiness is not sufficient for signed Ready: the existing administrator
 login and public Tunnel API checks remain required. No production database or
 container log payload is printed.
+
+Windows additionally restores an exact, Node-version-scoped cf CLI cache into a
+staging directory before the existing parallel installer. The installed file
+content digest is pinned in source, independently reproduced on fresh Runners
+([experiment](https://github.com/lirtual/github-actions/actions/runs/47027889109)).
+Only a matching tree is moved into the CLI prefix, then its version is verified.
+Cache misses, invalid content, dependency drift or unsupported hosts retain the
+existing cold install. Only a matching npm prefix is saved, before credential
+activation; no auth directory, HOME, or secrets enter the cache. When changing
+cf, remeasure and update the digest from trusted clean installs if still useful.

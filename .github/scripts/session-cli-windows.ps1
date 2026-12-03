@@ -5,6 +5,7 @@ $Root = Join-Path $HOME '.session-actions'
 $Auth = Join-Path $Root 'auth'
 $Prefix = Join-Path $Root 'npm'
 $ProfilePath = $PROFILE.CurrentUserAllHosts
+$CfVersion = '1.0.0-rc.1'
 
 function Protect-Directory([string]$Path) {
     New-Item -ItemType Directory -Path $Path -Force | Out-Null
@@ -42,12 +43,24 @@ switch ($Mode) {
             Write-Output 'Pinned cf CLI requires a newer Node.js version'
             break
         }
+        if ($env:SESSION_CF_CACHE_ENABLED -eq '1') {
+            python (Join-Path $PSScriptRoot 'windows_cf_cache.py') use $CfVersion
+            if ($LASTEXITCODE -eq 0) {
+                & (Join-Path $Prefix 'cf.cmd') --version *> $null
+                if ($LASTEXITCODE -eq 0) {
+                    Write-Output 'Verified cached cf CLI installed'
+                    break
+                }
+                # Only a source-verified tree was moved into this prefix.
+                Remove-Item -LiteralPath $Prefix -Recurse -Force
+            }
+        }
         New-Item -ItemType Directory -Path $Prefix -Force | Out-Null
         $Npm = (Get-Command npm.cmd).Source
         $Output = Join-Path $env:RUNNER_TEMP 'session-cf-install.log'
         $ErrorLog = Join-Path $env:RUNNER_TEMP 'session-cf-install.err'
         try {
-            $Arguments = 'install --global --prefix "' + $Prefix + '" --ignore-scripts --no-audit --no-fund cf@1.0.0-rc.1'
+            $Arguments = 'install --global --prefix "' + $Prefix + '" --ignore-scripts --no-audit --no-fund cf@' + $CfVersion
             $Process = Start-Process -FilePath $env:ComSpec -ArgumentList ('/d /c ""' + $Npm + '" ' + $Arguments + '"') -NoNewWindow -PassThru -RedirectStandardOutput $Output -RedirectStandardError $ErrorLog
             if (-not $Process.WaitForExit(75000)) {
                 $Process.Kill($true)

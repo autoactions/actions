@@ -650,6 +650,27 @@ jobs:
       - name: Verify cross-step Windows CLI installation receipt
         shell: pwsh
         run: python .github/scripts/session_cli_prepare.py wait
+      - name: Exercise verified Windows cf cache restore using actual installed files
+        shell: pwsh
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $Root = Join-Path $HOME '.session-actions'
+          $Prefix = Join-Path $Root 'npm'
+          $Stage = Join-Path $Root 'cf-cache'
+          python .github/scripts/windows_cf_cache.py stage
+          if ($LASTEXITCODE -ne 0) { throw 'Unexpected cache staging error' }
+          if (-not (Test-Path -LiteralPath $Stage)) {
+            Write-Output 'Current dependency bytes differ or CLI absent; cold fallback retained'
+          } else {
+            Remove-Item -LiteralPath $Prefix -Recurse -Force
+            $env:SESSION_CF_CACHE_ENABLED = '1'
+            & ./.github/scripts/session-cli-windows.ps1 -Mode Install
+            if (Test-Path -LiteralPath $Stage) { throw 'Verified cache was not consumed' }
+            & (Join-Path $Prefix 'cf.cmd') --version
+            if ($LASTEXITCODE -ne 0) { throw 'Cached cf verification failed' }
+            Remove-Item Env:SESSION_CF_CACHE_ENABLED
+          }
       - name: Verify fresh Windows PowerShell CLI credentials using synthetic values
         shell: pwsh
         env:

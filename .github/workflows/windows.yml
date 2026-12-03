@@ -79,9 +79,27 @@ jobs:
       - name: Claim approved physical GitHub Run
         shell: pwsh
         run: python .github/scripts/session_action.py claim
+      - name: Determine optional Windows cf cache identity
+        id: cf_cache
+        continue-on-error: true
+        shell: pwsh
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: python .github/scripts/windows_cf_cache.py prepare
+      - name: Restore only the exact Windows cf cache
+        id: cf_restore
+        timeout-minutes: 1
+        if: ${{ steps.cf_cache.outputs.enabled == '1' }}
+        continue-on-error: true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.session-actions/cf-cache
+          key: ${{ steps.cf_cache.outputs.key }}
       - name: Begin optional pinned cf CLI installation without Secrets
         continue-on-error: true
         shell: pwsh
+        env:
+          SESSION_CF_CACHE_ENABLED: ${{ steps.cf_cache.outputs.enabled }}
         run: python .github/scripts/session_cli_prepare.py start
       - name: Suppress Tailscale first-run onboarding on the disposable Runner
         shell: pwsh
@@ -105,6 +123,21 @@ jobs:
         timeout-minutes: 2
         shell: pwsh
         run: python .github/scripts/session_cli_prepare.py wait
+      - name: Stage independently verified Windows cf files for cache
+        id: cf_stage
+        timeout-minutes: 1
+        if: ${{ steps.cf_cache.outputs.enabled == '1' && steps.cf_restore.outputs.cache-hit != 'true' && steps.cli_prepare.outputs.safe_to_activate == '1' }}
+        continue-on-error: true
+        shell: pwsh
+        run: python .github/scripts/windows_cf_cache.py stage
+      - name: Save only verified Windows cf files before credential activation
+        timeout-minutes: 1
+        if: ${{ steps.cf_stage.outputs.ready == '1' }}
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.session-actions/cf-cache
+          key: ${{ steps.cf_cache.outputs.key }}
       - name: Activate optional interactive Session CLI authentication
         if: ${{ steps.cli_prepare.outputs.safe_to_activate == '1' }}
         continue-on-error: true
