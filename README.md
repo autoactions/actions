@@ -64,8 +64,10 @@ Chrome remains supported.
 
 ### OpenList startup
 
-The read-only schema guard performs both inspections over one verified TLS
-connection. Startup logs separate database preflight, image acquisition,
+The read-only schema guard retains two separate verified TLS queries after a
+production preflight failure. Logs distinguish fixed preflight reason codes and
+MySQL numeric error codes without printing connection details. Startup logs
+separate database preflight, image acquisition,
 container launch, local HTTP readiness and admin login verification. Local
 HTTP readiness is not sufficient for signed Ready: the existing administrator
 login and public Tunnel API checks remain required. No production database or
@@ -80,3 +82,5 @@ Cache misses, invalid content, dependency drift or unsupported hosts retain the
 existing cold install. Only a matching npm prefix is saved, before credential
 activation; no auth directory, HOME, or secrets enter the cache. When changing
 cf, remeasure and update the digest from trusted clean installs if still useful.
+
+Tunnel failure diagnostics use the same safe categories in production and CI.

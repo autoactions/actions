@@ -62,7 +62,11 @@ locator_seen=false
 locator_elapsed=0
 connection_seen=false
 for _ in $(seq 1 60); do
-  kill -0 "$pid" 2>/dev/null || { echo 'Cloudflare Tunnel exited before Ready' >&2; exit 1; }
+  kill -0 "$pid" 2>/dev/null || {
+    python3 .github/scripts/tunnel-diagnostics.py >&2 || true
+    echo 'Cloudflare Tunnel exited before Ready' >&2
+    exit 1
+  }
   if [[ "$connection_seen" == false ]] && grep -Fq 'Registered tunnel connection' "$log"; then
     connection_seen=true
     printf 'Quick Tunnel connection registered (observed): %ds\n' "$((SECONDS - tunnel_started))"
@@ -97,6 +101,7 @@ for _ in $(seq 1 60); do
 done
 if [[ -z "$url" ]]; then
   printf 'Quick Tunnel readiness failed: elapsed=%ds locator_seen=%s\n' "$((SECONDS - tunnel_started))" "$locator_seen" >&2
+  python3 .github/scripts/tunnel-diagnostics.py >&2 || true
   echo 'Cloudflare Tunnel access check never became reachable' >&2
   exit 1
 fi

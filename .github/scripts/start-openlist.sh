@@ -33,7 +33,7 @@ try:
     config = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["database"]
     name = config["name"]
     if not re.fullmatch(r"[A-Za-z0-9_]{1,64}", name):
-        raise ValueError("unsafe schema name")
+        raise ValueError("invalid_schema_name")
     # Credentials stay in subprocess environment, never command-line arguments or logs.
     env = {
         "PATH": os.environ.get("PATH", ""),
@@ -51,41 +51,48 @@ try:
     def read(query):
         result = subprocess.run(
             client + ["--execute=" + query], env=env, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=15,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=15,
             check=False,
         )
         if result.returncode != 0:
-            raise ValueError("read-only schema inspection unavailable")
+            match = re.search(r"\bERROR\s+([0-9]{4})\b", result.stderr)
+            code = match.group(1) if match else "unknown"
+            print("OpenList MySQL client error code: " + code, file=sys.stderr)
+            raise ValueError("mysql_client_failed")
         return result.stdout.strip()
 
-    # Both read-only checks use one connection and verified TLS handshake.
-    # The first result is the schema count, followed by zero or more objects.
-    results = read("SELECT COUNT(*) FROM information_schema.schemata "
-                   "WHERE schema_name='" + name + "'; "
-                   "SELECT table_name, table_type FROM information_schema.tables "
-                   "WHERE table_schema='" + name + "' ORDER BY table_name LIMIT 257").splitlines()
-    if not results or results[0] != "1":
-        raise ValueError("target schema does not exist")
+    if read("SELECT COUNT(*) FROM information_schema.schemata "
+            "WHERE schema_name='" + name + "'") != "1":
+        raise ValueError("schema_missing")
     # Treat all views as unexpected, even if they have OpenList-like names.
-    rows = results[1:]
+    rows = read("SELECT table_name, table_type FROM information_schema.tables "
+                "WHERE table_schema='" + name + "' ORDER BY table_name LIMIT 257").splitlines()
     if len(rows) > 256:
-        raise ValueError("too many database objects")
+        raise ValueError("schema_object_limit")
     tables = []
     for row in rows:
         parts = row.split("\t")
         if len(parts) != 2 or not parts[0].startswith("x_") or parts[1] != "BASE TABLE":
-            raise ValueError("unexpected tables or views")
+            raise ValueError("unexpected_objects")
         tables.append(parts[0])
     # A lone x_users table is not proof that this is an OpenList database.
     # The pinned OpenList v4.2.6 migrates these three core models together.
     if tables and not {"x_users", "x_storages", "x_setting_items"}.issubset(tables):
-        raise ValueError("incomplete or unrecognized existing OpenList schema")
+        raise ValueError("incomplete_schema")
     # A recovery request must never initialize an empty or unintended database.
     if sys.argv[3] == "true" and not tables:
-        raise ValueError("admin recovery requires existing OpenList tables")
+        raise ValueError("empty_recovery_schema")
 except (OSError, ValueError, KeyError, IndexError, TypeError,
-        subprocess.TimeoutExpired):
+        subprocess.TimeoutExpired) as exc:
+    known = {"invalid_schema_name", "schema_missing", "mysql_client_failed",
+             "schema_object_limit", "unexpected_objects", "incomplete_schema",
+             "empty_recovery_schema"}
+    reason = ("mysql_client_timeout" if isinstance(exc, subprocess.TimeoutExpired)
+              else "mysql_client_os_error" if isinstance(exc, OSError)
+              else str(exc) if isinstance(exc, ValueError) and str(exc) in known
+              else "unexpected_preflight_state")
     print("OpenList MySQL read-only preflight failed; initialization refused", file=sys.stderr)
+    print("OpenList preflight reason: " + reason, file=sys.stderr)
     sys.exit(1)
 print("OpenList MySQL read-only preflight passed")
 PY
