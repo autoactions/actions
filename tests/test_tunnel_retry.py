@@ -12,7 +12,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / ".github/scripts/start-tunnel.sh"
 
 @unittest.skipUnless(os.name == "posix", "Bash Tunnel shell tests require a POSIX Runner")
 class TunnelRetryTests(unittest.TestCase):
-    def invoke(self, outcomes, service="chrome", remaining=None, cancel=False):
+    def invoke(self, outcomes, service="chrome", remaining=None, cancel=False, response="valid"):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             bin_dir = root / "bin"
@@ -69,11 +69,26 @@ case "${*: -1}" in
     cp "$RUNNER_TEMP/fixture" "$RUNNER_TEMP/cloudflared"
     exit 0 ;;
   */api/public/settings)
+    case "$FIXTURE_RESPONSE" in
+      html) printf '<html>not an API</html>'; exit 0 ;;
+      error) printf '{"code":500,"data":{}}'; exit 0 ;;
+      missing_data) printf '{"code":200}'; exit 0 ;;
+      denied) exit 22 ;;
+    esac
     printf '%s' '{"code":200,"data":{}}'
     exit 0 ;;
 esac
 while (( $# )); do
   if [[ "$1" == --dump-header ]]; then
+    if [[ "$FIXTURE_RESPONSE" == wrong_location ]]; then
+      printf 'Location: https://other.example/authorize?fixture\n' > "$2"
+      printf 302
+      exit 0
+    elif [[ "$FIXTURE_RESPONSE" == unprotected ]]; then
+      : > "$2"
+      printf 200
+      exit 0
+    fi
     printf 'Location: https://login.trycloudflare.com/authorize?fixture\\r\\n' > "$2"
     break
   fi
@@ -98,7 +113,7 @@ fi
                        RUNNER_TEMP=tmp, GITHUB_STEP_SUMMARY=str(root / "summary"),
                        SESSION_SERVICE=service, SESSION_BROWSER_GUI_PORT="12345",
                        OWNER_EMAIL="ci@example.com", OUTCOMES=",".join(outcomes),
-                       CANCEL=str(int(cancel)))
+                       CANCEL=str(int(cancel)), FIXTURE_RESPONSE=response)
             env.pop("DURATION_MINUTES", None)
             if remaining is not None:
                 env["DURATION_MINUTES"] = "1"
@@ -181,3 +196,21 @@ fi
         self.assertEqual(calls, 1)
         self.assertFalse(delays)
         self.assertEqual(url, "https://fixture.trycloudflare.com\n")
+
+    def test_invalid_public_api_never_publishes_ready(self):
+        for response in ("html", "error", "missing_data", "denied"):
+            with self.subTest(response=response):
+                code, calls, delays, url, _, output, pid = self.invoke(
+                    ["ready"], "openlist", response=response)
+                self.assertNotEqual(code, 0, output)
+                self.assertEqual(calls, 1)
+                self.assertFalse(delays or url or pid)
+
+    def test_protected_ready_requires_expected_otp_redirect(self):
+        for response in ("wrong_location", "unprotected"):
+            with self.subTest(response=response):
+                code, calls, delays, url, _, output, pid = self.invoke(
+                    ["ready"], "code-server", response=response)
+                self.assertNotEqual(code, 0, output)
+                self.assertEqual(calls, 1)
+                self.assertFalse(delays or url or pid)

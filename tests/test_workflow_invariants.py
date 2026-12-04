@@ -355,14 +355,22 @@ class SessionWorkflowInvariants(unittest.TestCase):
         self.assertNotIn("Set-ItemProperty", handoff)
         self.assertNotIn("$env:SESSIONNAME", handoff)
 
-    def test_ci_stages_keep_full_smoke_on_each_main_and_pr_only_tunnel(self):
+    def test_ci_stages_keep_full_smoke_on_each_main_and_scope_live_tunnel(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         for job in ("smoke-linux-services", "smoke-openlist-mysql",
                     "smoke-download-network-isolation", "smoke-windows-prerequisites"):
             self.assertIn(f"  {job}:\n    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n", ci)
         self.assertIn("  push:\n    branches: [main]", ci)
-        self.assertIn("if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}", ci)
-        self.assertIn("  actionlint:\n    runs-on:", ci)
+        self.assertIn("  actionlint:\n    permissions:", ci)
+        self.assertIn("run: python3 .github/scripts/select-tunnel-smoke.py", ci)
+        tunnel = ci.split("  smoke-quick-tunnel:", 1)[1].split("\n  smoke-download-network-isolation:", 1)[0]
+        self.assertIn("needs: actionlint", tunnel)
+        self.assertIn("if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.actionlint.outputs.tunnel_modes != '[]'", tunnel)
+        self.assertIn("fromJSON(needs.actionlint.outputs.tunnel_modes)", tunnel)
+        self.assertIn("if: matrix.mode == 'protected'", tunnel)
+        self.assertIn("if: matrix.mode == 'public'", tunnel)
+        self.assertIn("max-parallel: 1", tunnel)
+        self.assertNotIn("continue-on-error", tunnel)
         self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", ci)
 
     def test_windows_session_does_not_admit_uu_producer_or_capture(self):

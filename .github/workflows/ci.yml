@@ -20,6 +20,11 @@ concurrency:
 
 jobs:
   actionlint:
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tunnel_modes: ${{ steps.tunnel-scope.outputs.tunnel_modes }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -27,6 +32,13 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
+      - name: Select applicable live Tunnel validation
+        id: tunnel-scope
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
+        run: python3 .github/scripts/select-tunnel-smoke.py
       - name: Begin optional Ubuntu CLI installation in a separate step
         run: python3 .github/scripts/session_cli_prepare.py start
       - name: Validate GitHub Workflow syntax and expressions
@@ -194,10 +206,16 @@ jobs:
         shell: bash
         run: bash .github/scripts/test-openlist-mysql.sh
 
-  smoke-protected-quick-tunnel:
+  smoke-quick-tunnel:
     # No Actions Secrets, Workflow MCP access or production services. The
     # external endpoint serves only a disposable, synthetic CI marker.
-    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+    needs: actionlint
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.actionlint.outputs.tunnel_modes != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        mode: ${{ fromJSON(needs.actionlint.outputs.tunnel_modes) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -206,6 +224,8 @@ jobs:
         with:
           persist-credentials: false
       - name: Start synthetic loopback origin
+        env:
+          TUNNEL_MODE: ${{ matrix.mode }}
         shell: bash
         run: |
           set -euo pipefail
@@ -219,11 +239,21 @@ jobs:
           (temp / "tunnel-fixture" / "index.html").write_text(value)
           (temp / "tunnel-expected").write_text(value)
           PY
-          python3 -m http.server 8080 --bind 127.0.0.1 --directory "$RUNNER_TEMP/tunnel-fixture" \
+          case "$TUNNEL_MODE" in
+            protected) port=8080; probe_path=/ ;;
+            public)
+              port=5244
+              probe_path=/api/public/settings
+              mkdir -p "$RUNNER_TEMP/tunnel-fixture/api/public"
+              printf '%s\n' '{"code":200,"message":"success","data":{"fixture":"openlist"}}' \
+                > "$RUNNER_TEMP/tunnel-fixture/api/public/settings" ;;
+            *) exit 1 ;;
+          esac
+          python3 -m http.server "$port" --bind 127.0.0.1 --directory "$RUNNER_TEMP/tunnel-fixture" \
             > "$RUNNER_TEMP/tunnel-fixture.log" 2>&1 &
           echo "$!" > "$RUNNER_TEMP/tunnel-fixture.pid"
           for attempt in 1 2 3 4 5; do
-            if curl --fail --silent --max-time 2 http://127.0.0.1:8080/ >/dev/null; then
+            if curl --fail --silent --max-time 2 "http://127.0.0.1:$port$probe_path" >/dev/null; then
               exit 0
             fi
             if [[ "$attempt" -lt 5 ]]; then sleep 1; fi
@@ -231,12 +261,14 @@ jobs:
           echo 'Synthetic origin did not start' >&2
           exit 1
       - name: Launch email-OTP protected Quick Tunnel
+        if: matrix.mode == 'protected'
         shell: bash
         env:
           SESSION_SERVICE: code-server
           OWNER_EMAIL: ci@example.com
         run: bash .github/scripts/start-tunnel.sh
       - name: Assert unauthenticated HTTPS cannot reach synthetic origin
+        if: matrix.mode == 'protected'
         shell: bash
         run: |
           set -euo pipefail
@@ -266,29 +298,13 @@ jobs:
           fi
           echo 'Anonymous GET redirected to OTP and POST denied'
       - name: Verify public OpenList Quick Tunnel uses native auth only
+        if: matrix.mode == 'public'
         shell: bash
         env:
           SESSION_SERVICE: openlist
           OWNER_EMAIL: ''
         run: |
           set -euo pipefail
-          python3 -c 'import sys; sys.path.insert(0, ".github/scripts"); from session_tunnel import stop_tunnel; stop_tunnel()'
-          mkdir -p "$RUNNER_TEMP/tunnel-fixture/api/public"
-          printf '%s\n' '{"code":200,"message":"success","data":{"fixture":"openlist"}}' \
-            > "$RUNNER_TEMP/tunnel-fixture/api/public/settings"
-          python3 -m http.server 5244 --bind 127.0.0.1 --directory "$RUNNER_TEMP/tunnel-fixture" \
-            > "$RUNNER_TEMP/openlist-fixture.log" 2>&1 &
-          echo "$!" > "$RUNNER_TEMP/openlist-fixture.pid"
-          for attempt in 1 2 3 4 5; do
-            if curl --fail --silent --max-time 2 http://127.0.0.1:5244/api/public/settings >/dev/null; then
-              break
-            fi
-            if [[ "$attempt" -eq 5 ]]; then
-              echo 'Synthetic OpenList origin did not start' >&2
-              exit 1
-            fi
-            sleep 1
-          done
           bash .github/scripts/start-tunnel.sh
           url="$(cat "$RUNNER_TEMP/session-tunnel-url")"
           marker="$(cat "$RUNNER_TEMP/tunnel-expected")"
@@ -307,21 +323,17 @@ jobs:
         if: always()
         shell: bash
         run: |
-          if test -s "$RUNNER_TEMP/session-tunnel.pid"; then
-            kill "$(cat "$RUNNER_TEMP/session-tunnel.pid")" 2>/dev/null || true
-          fi
+          set -euo pipefail
+          python3 -c 'import sys; sys.path.insert(0, ".github/scripts"); from session_tunnel import stop_tunnel, tunnel_stopped; stop_tunnel(); sys.exit(0 if tunnel_stopped() else 1)'
           if test -s "$RUNNER_TEMP/tunnel-fixture.pid"; then
             kill "$(cat "$RUNNER_TEMP/tunnel-fixture.pid")" 2>/dev/null || true
-          fi
-          if test -s "$RUNNER_TEMP/openlist-fixture.pid"; then
-            kill "$(cat "$RUNNER_TEMP/openlist-fixture.pid")" 2>/dev/null || true
           fi
           rm -f "$RUNNER_TEMP/session-tunnel-url" "$RUNNER_TEMP/session-tunnel.log" \
             "$RUNNER_TEMP/session-tunnel.pid" "$RUNNER_TEMP/cloudflared" \
             "$RUNNER_TEMP/tunnel-expected" "$RUNNER_TEMP/tunnel-anonymous-body" \
-            "$RUNNER_TEMP/tunnel-anonymous-headers" "$RUNNER_TEMP/tunnel-fixture.pid" \
-            "$RUNNER_TEMP/tunnel-fixture.log" "$RUNNER_TEMP/openlist-fixture.pid" \
-            "$RUNNER_TEMP/openlist-fixture.log"
+            "$RUNNER_TEMP/tunnel-anonymous-headers" "$RUNNER_TEMP/session-tunnel-headers" \
+            "$RUNNER_TEMP/tunnel-fixture.pid" \
+            "$RUNNER_TEMP/tunnel-fixture.log"
           rm -rf "$RUNNER_TEMP/tunnel-fixture"
 
   smoke-download-network-isolation:

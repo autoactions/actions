@@ -105,6 +105,6 @@ cf, remeasure and update the digest from trusted clean installs if still useful.
 
 Tunnel failure diagnostics use the same safe categories in production and CI.
 
-### CI validation stages (Spec #1152)
+### CI validation stages (Specs #1152 and mcp-workers#1163)
 
-PRs retain static and protocol checks and the same-repository synthetic Quick Tunnel check. Every main push in the maintenance and actual executor repositories runs the existing real Linux services, OpenList/MySQL, download network isolation and Windows smoke checks. A maintenance-repository receipt cannot substitute for successful CI of the exact main SHA in the actual executor. Add targeted pre-merge verification when platform-specific risk warrants it. No CI run grants production dispatch or repository synchronization authority.
+PRs retain static, protocol and deterministic Tunnel behavior checks without creating a Quick Tunnel. Main selects live protected/public synthetic Tunnel checks only for affected paths; shared or unknown changes and an untrusted preceding main CI require both. Each selected mode uses one disposable Runner; failures remain CI failures, not successful skips. Every main push in the maintenance and actual executor repositories runs the existing real Linux services, OpenList/MySQL, download network isolation and Windows smoke checks. A maintenance-repository receipt cannot substitute for successful CI of the exact main SHA in the actual executor. Add targeted pre-merge verification when platform-specific risk warrants it. No CI run grants production dispatch or repository synchronization authority.
