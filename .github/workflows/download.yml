@@ -67,7 +67,7 @@ jobs:
         env:
           ATTEMPT_ID: ${{ inputs.attempt_id }}
           DOWNLOAD_REMOTE_PATH: ${{ vars.DOWNLOAD_REMOTE_PATH }}
-          DOWNLOAD_RCLONE_CONFIG_CONTENT: ${{ secrets.DOWNLOAD_RCLONE_CONFIG }}
+          RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}
         run: |
           set -euo pipefail
           bash .github/scripts/download-runner.sh

@@ -58,8 +58,13 @@ jobs:
         run: python3 .github/scripts/session_action.py start
       - name: Claim pinned GitHub physical Run
         run: python3 .github/scripts/session_action.py claim
+      - name: Begin optional rclone-only CLI preparation without Secrets
+        continue-on-error: true
+        run: python3 .github/scripts/session_cli_prepare.py start-rclone
       - name: Start loopback-only code-server service
         shell: bash
+        env:
+          SESSION_ACTION_CODE_SERVER: "1"
         run: bash .github/scripts/start-code-server.sh
       - name: Start Cloudflare Tunnel and verify HTTPS route
         shell: bash
@@ -67,10 +72,28 @@ jobs:
           SESSION_SERVICE: code-server
           OWNER_EMAIL: ${{ vars.OWNER_EMAIL }}
         run: bash .github/scripts/start-tunnel.sh
+      - name: Await optional rclone-only CLI preparation
+        id: cli_prepare
+        continue-on-error: true
+        timeout-minutes: 3
+        run: python3 .github/scripts/session_cli_prepare.py wait
+      - name: Activate optional code-server rclone configuration
+        if: ${{ steps.cli_prepare.outputs.safe_to_activate == '1' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: bash
+        env:
+          RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}
+        run: bash .github/scripts/session-cli-ubuntu.sh activate-rclone
       - name: Signed Ready after local service health check
         run: python3 .github/scripts/session_action.py ready
       - name: Hold until Runner-local lifetime or GitHub cancellation
         run: python3 .github/scripts/session_action.py hold
+      - name: Remove optional code-server rclone credentials
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: bash .github/scripts/session-cli-ubuntu.sh cleanup
       - name: Stop service and Cloudflare Tunnel
         if: always()
         shell: bash

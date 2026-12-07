@@ -48,8 +48,8 @@ class DownloadRunnerContractTests(unittest.TestCase):
         self.assertIn("download-network.sh\" cleanup", SCRIPT)
         self.assertIn("trap cleanup EXIT", SCRIPT)
         self.assertLess(SCRIPT.index("trap cleanup EXIT"),
-                        SCRIPT.index('printf \'%s\' "$DOWNLOAD_RCLONE_CONFIG_CONTENT" > "$config"'))
-        self.assertIn("unset DOWNLOAD_RCLONE_CONFIG_CONTENT", SCRIPT)
+                        SCRIPT.index('printf \'%s\' "$RCLONE_CONFIG_CONTENT" > "$config"'))
+        self.assertIn("unset RCLONE_CONFIG_CONTENT", SCRIPT)
         self.assertIn("rm -rf -- \"$task_dir\"", SCRIPT)
         self.assertRegex(SCRIPT, r"python:3\.12-alpine@sha256:[0-9a-f]{64}")
         self.assertIn('aria2=1.37.0-r2', SCRIPT)

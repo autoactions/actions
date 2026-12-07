@@ -39,6 +39,13 @@ class PreparationTests(unittest.TestCase):
                 root = Path(directory)
                 script = root / SCRIPT.name
                 shutil.copyfile(SCRIPT, script)
+                (root / "session_rclone.py").write_text(
+                    "import os, sys\n"
+                    "assert not os.getenv('RCLONE_CONFIG_CONTENT')\n"
+                    "assert not os.getenv('RCLONE_CONFIG')\n"
+                    "assert sys.argv[1:] == ['install']\n"
+                    "print('rclone fixture complete')\n"
+                )
                 if os.name == "nt":
                     (root / "session-cli-windows.ps1").write_text(
                         "param([string]$Mode)\n"
@@ -51,7 +58,8 @@ class PreparationTests(unittest.TestCase):
                         'test "$1" = install || exit 98\n'
                         f'echo fixture complete\nexit {code}\n')
                 env = dict(os.environ, RUNNER_TEMP=directory, GH_TOKEN="synthetic",
-                           CLOUDFLARE_API_TOKEN="synthetic", GITHUB_OUTPUT=str(root / "outputs"))
+                           CLOUDFLARE_API_TOKEN="synthetic", RCLONE_CONFIG_CONTENT="synthetic",
+                           RCLONE_CONFIG="synthetic", GITHUB_OUTPUT=str(root / "outputs"))
                 def run(mode):
                     return subprocess.run([sys.executable, str(script), mode], env=env,
                                           capture_output=True, text=True, timeout=20)
@@ -59,6 +67,7 @@ class PreparationTests(unittest.TestCase):
                 receipt = run("wait")
                 self.assertEqual(receipt.returncode, int(code != 0), receipt.stderr)
                 self.assertIn("fixture complete", receipt.stdout)
+                self.assertIn("rclone fixture complete", receipt.stdout)
                 self.assertNotIn("synthetic", receipt.stdout)
                 self.assertEqual((root / "outputs").read_text(), "safe_to_activate=1\n")
 

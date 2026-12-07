@@ -60,7 +60,7 @@ class DownloadWorkflowTests(unittest.TestCase):
         beginning = "".join(self.sections[:-1])
         self.assertNotIn("${{ secrets.", beginning)
         self.assertNotIn("DOWNLOAD_REMOTE_PATH:", beginning)
-        self.assertIn("DOWNLOAD_RCLONE_CONFIG_CONTENT: ${{ secrets.DOWNLOAD_RCLONE_CONFIG }}",
+        self.assertIn("RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}",
                       self.execute)
         self.assertIn("DOWNLOAD_REMOTE_PATH: ${{ vars.DOWNLOAD_REMOTE_PATH }}",
                       self.execute)

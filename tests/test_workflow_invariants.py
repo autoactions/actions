@@ -159,7 +159,11 @@ class SessionWorkflowInvariants(unittest.TestCase):
                         self.assertIn("secrets.SESSION_SERVICE_PASSWORD", text[join:ready])
                     else:
                         self.assertNotIn("SESSION_SERVICE_PASSWORD", text)
-                        self.assertNotIn("${{ secrets.", text[join:ready])
+                        if name == "code-server":
+                            self.assertEqual(text[join:ready].count("${{ secrets."), 1)
+                            self.assertIn("${{ secrets.RCLONE_CONFIG }}", text[join:ready])
+                        else:
+                            self.assertNotIn("${{ secrets.", text[join:ready])
                     self.assertIn("start-tunnel.sh", text[join:ready])
                     if name == "openlist":
                         self.assertNotIn("vars.OWNER_EMAIL", text[join:ready])

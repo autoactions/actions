@@ -547,7 +547,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$FIXTURE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
-          export BATCH_JSON DOWNLOAD_RCLONE_CONFIG_CONTENT
+          export BATCH_JSON RCLONE_CONFIG_CONTENT
           BATCH_JSON="$(python3 - "$FIXTURE_COMMIT" <<'PYCODE'
           import json,os,sys
           commit=sys.argv[1]
@@ -559,7 +559,7 @@ jobs:
               'duration_minutes':6},separators=(',',':')))
           PYCODE
           )"
-          DOWNLOAD_RCLONE_CONFIG_CONTENT="$(printf '[ci-local]\ntype = local\n')"
+          RCLONE_CONFIG_CONTENT="$(printf '[ci-local]\ntype = local\n')"
           bash .github/scripts/download-runner.sh
 
   smoke-windows-prerequisites:
@@ -667,6 +667,10 @@ jobs:
       - name: Verify fresh Windows PowerShell CLI credentials using synthetic values
         shell: pwsh
         env:
+          RCLONE_CONFIG_CONTENT: |
+            [ci-local]
+            type = local
+            # synthetic-rclone-secret
           GH_TOKEN: synthetic-gh-token
           CLOUDFLARE_API_TOKEN: synthetic-cf-token
           CLOUDFLARE_ACCOUNT_ID: synthetic-account
@@ -674,6 +678,24 @@ jobs:
           GIT_USER_EMAIL: spec-ci@example.invalid
         run: |
           $Script = './.github/scripts/session-cli-windows.ps1'
+          $Binary = Join-Path $HOME '.session-actions/rclone/rclone.exe'
+          $SavedBinary = "$Binary.verified-ci"
+          $ConfigContent = $env:RCLONE_CONFIG_CONTENT
+          if (-not (Test-Path -LiteralPath $Binary)) { throw 'Pinned rclone binary missing' }
+          Move-Item -LiteralPath $Binary -Destination $SavedBinary
+          try {
+            [IO.File]::WriteAllText($Binary, 'untrusted fixture')
+            & $Script -Mode Activate
+            if (Test-Path (Join-Path $HOME '.session-actions/auth/rclone.conf')) { throw 'Unverified binary received config' }
+            if ((Get-Content $PROFILE.CurrentUserAllHosts -Raw).Contains('rclone.exe')) { throw 'Unverified binary exposed in PowerShell profile' }
+            $LegacyProfile = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'WindowsPowerShell\profile.ps1'
+            if ((Get-Content $LegacyProfile -Raw).Contains('rclone.exe')) { throw 'Unverified binary exposed in legacy profile' }
+          } finally {
+            Remove-Item -LiteralPath $Binary -Force
+            Move-Item -LiteralPath $SavedBinary -Destination $Binary
+            & $Script -Mode Cleanup
+            $env:RCLONE_CONFIG_CONTENT = $ConfigContent
+          }
           try {
             & $Script -Mode Activate
             if (-not (Test-Path (Join-Path $HOME '.session-actions/auth/github.token'))) {
@@ -681,8 +703,16 @@ jobs:
             }
             $Acl = Get-Acl (Join-Path $HOME '.session-actions/auth')
             if ($Acl.AreAccessRulesProtected -ne $true) { throw 'Credential ACL inheritance must be disabled' }
+            $RclonePath = Join-Path $HOME '.session-actions/auth/rclone.conf'
+            if (-not (Test-Path -LiteralPath $RclonePath)) { throw 'rclone config missing' }
+            $RcloneAcl = Get-Acl -LiteralPath $RclonePath
+            $AllowedSids = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-18')
+            foreach ($Rule in $RcloneAcl.Access) {
+              $Sid = $Rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
+              if ($Rule.AccessControlType -eq 'Allow' -and $Sid -notin $AllowedSids) { throw 'Unexpected rclone config ACL' }
+            }
             $ProfileSource = Get-Content $PROFILE.CurrentUserAllHosts -Raw
-            if ($ProfileSource.Contains('synthetic-gh-token') -or $ProfileSource.Contains('synthetic-cf-token')) {
+            if ($ProfileSource.Contains('synthetic-gh-token') -or $ProfileSource.Contains('synthetic-cf-token') -or $ProfileSource.Contains('synthetic-rclone-secret')) {
               throw 'Secret must not be persisted in the profile hook'
             }
             $GitConfig = (& git config --global --list) -join [Environment]::NewLine
@@ -693,12 +723,16 @@ jobs:
             $env:CLOUDFLARE_API_TOKEN = $null
             $env:CLOUDFLARE_ACCOUNT_ID = $null
             $env:GITHUB_ACTIONS = $null
+            & pwsh -Command 'if (-not (Test-Path $env:RCLONE_CONFIG) -or $env:RCLONE_CONFIG_CONTENT) { throw "rclone profile failed" }; if ((rclone version | Select-Object -First 1) -ne "rclone v1.75.2") { throw "rclone version mismatch" }; if ((rclone listremotes) -notcontains "ci-local:") { throw "rclone config resolution failed" }'
+            if ($LASTEXITCODE -ne 0) { throw 'Fresh PowerShell rclone verification failed' }
+            & powershell.exe -Command 'if (-not (Test-Path $env:RCLONE_CONFIG)) { throw "Legacy PowerShell rclone profile failed" }; if ((rclone listremotes) -notcontains "ci-local:") { throw "Legacy rclone config resolution failed" }'
+            if ($LASTEXITCODE -ne 0) { throw 'Legacy PowerShell rclone verification failed' }
             & pwsh -Command 'if ($env:GH_TOKEN -ne "synthetic-gh-token" -or $env:CLOUDFLARE_API_TOKEN -ne "synthetic-cf-token" -or $env:CLOUDFLARE_ACCOUNT_ID -ne "synthetic-account") { throw "PowerShell profile did not load synthetic credentials" }; if ((git config --global user.name) -ne "Spec CI" -or (git config --global user.email) -ne "spec-ci@example.invalid" -or (git config --global user.useConfigOnly) -ne "true") { throw "Git author identity not configured" }'
             if ($LASTEXITCODE -ne 0) { throw 'Fresh PowerShell verification failed' }
           } finally {
             & $Script -Mode Cleanup
           }
-          if (Test-Path (Join-Path $HOME '.session-actions/auth/github.token')) {
+          if ((Test-Path (Join-Path $HOME '.session-actions/auth/github.token')) -or (Test-Path (Join-Path $HOME '.session-actions/auth/rclone.conf'))) {
             throw 'Windows Session credentials survived cleanup'
           }
       - name: Verify native RDP disconnect handoff task registration

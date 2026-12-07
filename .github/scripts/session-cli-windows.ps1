@@ -6,6 +6,7 @@ $Auth = Join-Path $Root 'auth'
 $Prefix = Join-Path $Root 'npm'
 $ProfilePath = $PROFILE.CurrentUserAllHosts
 $CfVersion = '1.0.0-rc.1'
+$LegacyProfile = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'WindowsPowerShell\profile.ps1'
 
 function Protect-Directory([string]$Path) {
     New-Item -ItemType Directory -Path $Path -Force | Out-Null
@@ -14,13 +15,13 @@ function Protect-Directory([string]$Path) {
     if ($LASTEXITCODE -ne 0) { throw 'Unable to restrict Session credential directory ACL' }
 }
 
-function Remove-ProfileHook {
-    if (-not (Test-Path -LiteralPath $ProfilePath)) { return }
-    $Text = [IO.File]::ReadAllText($ProfilePath)
+function Remove-ProfileHook([string]$Path = $ProfilePath) {
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $Text = [IO.File]::ReadAllText($Path)
     $Pattern = '(?ms)^# session-actions login begin\r?\n.*?^# session-actions login end\r?\n?'
     $Clean = [regex]::Replace($Text, $Pattern, '')
     if ($Clean -ne $Text) {
-        [IO.File]::WriteAllText($ProfilePath, $Clean, [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText($Path, $Clean, [Text.UTF8Encoding]::new($false))
     }
 }
 
@@ -79,6 +80,22 @@ switch ($Mode) {
         }
     }
     'Activate' {
+        Protect-Directory $Root
+        Protect-Directory $Auth
+        $RcloneVerified = $false
+        try {
+            python (Join-Path $PSScriptRoot 'session_rclone.py') activate
+        } catch {
+            Write-Output 'Optional rclone activation unavailable'
+        } finally {
+            Remove-Item Env:RCLONE_CONFIG_CONTENT -ErrorAction SilentlyContinue
+        }
+        try {
+            python (Join-Path $PSScriptRoot 'session_rclone.py') verify
+            $RcloneVerified = $LASTEXITCODE -eq 0
+        } catch {
+            Write-Output 'Optional rclone verification unavailable'
+        }
         & git config --global user.useConfigOnly true
         if ($env:GIT_USER_NAME) { & git config --global user.name $env:GIT_USER_NAME }
         else { & git config --global --unset-all user.name 2>$null }
@@ -92,8 +109,6 @@ switch ($Mode) {
             }
         }
 
-        Protect-Directory $Root
-        Protect-Directory $Auth
         foreach ($Name in @('github.token', 'cloudflare.token', 'cloudflare.account')) {
             Remove-Item -LiteralPath (Join-Path $Auth $Name) -Force -ErrorAction SilentlyContinue
         }
@@ -130,13 +145,38 @@ if ($env:GITHUB_ACTIONS -ne 'true') {
         }
     }
 }
+# session-actions rclone placeholder
 $cfBin = Join-Path $sessionRoot 'npm'
 if (Test-Path -LiteralPath (Join-Path $cfBin 'cf.cmd')) {
     $env:PATH = "$cfBin;$env:PATH"
 }
 # session-actions login end
 '@
+        $RcloneHook = ''
+        if ($RcloneVerified) {
+            $RcloneHook = @'
+$sessionRoot = Join-Path $HOME '.session-actions'
+$sessionAuth = Join-Path $sessionRoot 'auth'
+$rcloneBin = Join-Path $sessionRoot 'rclone'
+if (Test-Path -LiteralPath (Join-Path $rcloneBin 'rclone.exe')) {
+    $env:PATH = "$rcloneBin;$env:PATH"
+}
+$rcloneFile = Join-Path $sessionAuth 'rclone.conf'
+if ($env:GITHUB_ACTIONS -ne 'true' -and (Test-Path -LiteralPath $rcloneFile)) {
+    $env:RCLONE_CONFIG = $rcloneFile
+}
+'@
+        }
+        $Hook = $Hook.Replace('# session-actions rclone placeholder', $RcloneHook)
         [IO.File]::AppendAllText($ProfilePath, [Environment]::NewLine + $Hook + [Environment]::NewLine, $Encoding)
+
+        # RDP can also launch Windows PowerShell 5.1; expose only rclone there.
+        if ($LegacyProfile -ne $ProfilePath) {
+            New-Item -ItemType Directory -Path (Split-Path -Parent $LegacyProfile) -Force | Out-Null
+            Remove-ProfileHook $LegacyProfile
+            $LegacyHook = "# session-actions login begin" + [Environment]::NewLine + $RcloneHook + [Environment]::NewLine + "# session-actions login end"
+            [IO.File]::AppendAllText($LegacyProfile, [Environment]::NewLine + $LegacyHook + [Environment]::NewLine, $Encoding)
+        }
 
         # OpenSSH defaults to cmd.exe; switch only the disposable hosted Runner.
         # Actual SSH remote-command compatibility needs a real Session E2E.
@@ -154,6 +194,7 @@ if (Test-Path -LiteralPath (Join-Path $cfBin 'cf.cmd')) {
     }
     'Cleanup' {
         Remove-ProfileHook
+        if ($LegacyProfile -ne $ProfilePath) { Remove-ProfileHook $LegacyProfile }
         if (Test-Path -LiteralPath $Auth) {
             Remove-Item -LiteralPath $Auth -Recurse -Force -ErrorAction SilentlyContinue
         }

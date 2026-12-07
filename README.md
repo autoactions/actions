@@ -82,6 +82,28 @@ activation, preserving SSH/RDP readiness. The installer receives no CLI credenti
 Ubuntu retains Chinese fonts and local Profile restore while its own managed
 Chrome remains supported.
 
+### Session and Download rclone (Spec #162)
+
+Ubuntu SSH, Windows SSH/RDP PowerShell and the code-server integrated Bash
+terminal provide optional pinned rclone v1.75.2. No automatic mount or service
+is started. Both the official platform archives and their extracted executables are
+SHA-256 verified before installation in the Session-owned tool directory.
+A matching executable can be reused without a download; activation and
+terminal exposure require the pinned executable digest. Preparation overlaps other
+startup work within the existing budgets; failure does not prevent Ready.
+Only the four post-Claim activation/execution steps reference repository
+Secret `RCLONE_CONFIG` (raw multiline content). The Owner must provision it
+in the actual executor with the exact existing `DOWNLOAD_RCLONE_CONFIG`
+value before synchronization; retain the old Environment Secret until the new
+Download path passes its controlled E2E. Interactive shells receive only a
+private config-file path; Session cleanup removes the private config directory,
+including temporary files and token-refresh backups.
+Download retains its isolated uploader-only mount and remote/path controls.
+Cloud permissions are enforced by the provider, not by a client-side directory
+ACL; reusing the credential does not establish read-only access. Chrome and
+OpenList are unchanged. Actual provider permission and Ready timing acceptance
+require separate evidence and authorization.
+
 ### OpenList startup
 
 The read-only schema guard retains two separate verified TLS queries after a

@@ -15,7 +15,7 @@ if [[ -z ${BATCH_JSON:-} ]]; then
 fi
 export BATCH_JSON
 [[ ${ATTEMPT_ID:-} =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$ ]] || deny
-[[ -n ${BATCH_JSON:-} && -n ${DOWNLOAD_REMOTE_PATH:-} && -n ${DOWNLOAD_RCLONE_CONFIG_CONTENT:-} ]] || deny
+[[ -n ${BATCH_JSON:-} && -n ${DOWNLOAD_REMOTE_PATH:-} && -n ${RCLONE_CONFIG_CONTENT:-} ]] || deny
 [[ ${GITHUB_RUN_ID:-} =~ ^[1-9][0-9]{0,19}$ && ${GITHUB_RUN_ATTEMPT:-} =~ ^[1-9][0-9]{0,19}$ ]] || deny
 # Validate the Owner-configured remote base before any download or secret use.
 PYTHONPATH="$repo/.github/scripts" python3 - <<'PYBASE' || deny
@@ -90,9 +90,9 @@ v=os.statvfs(os.environ['RUNNER_TEMP'])
 if v.f_bavail * v.f_frsize < 64*1024*1024 or v.f_favail < 1024:
     raise SystemExit(2)
 PYCODE
-printf '%s' "$DOWNLOAD_RCLONE_CONFIG_CONTENT" > "$config" || deny
+printf '%s' "$RCLONE_CONFIG_CONTENT" > "$config" || deny
 chmod 600 "$config"
-unset DOWNLOAD_RCLONE_CONFIG_CONTENT
+unset RCLONE_CONFIG_CONTENT
 
 # Fixed base digest and locked Alpine package versions; verify actual
 # aria2/rclone binary hashes before starting either payload container.
