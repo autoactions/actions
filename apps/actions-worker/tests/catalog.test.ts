@@ -4,9 +4,9 @@ import {createActionDispatcher,ACTION_CATALOG} from '../src/dispatch.ts';
 
 const version='11111111-1111-4111-8111-111111111111';
 const actions=()=>createActionDispatcher({CF_VERSION_METADATA:{id:version}} as never);
-const reviewed=['dub.shorten_url','envshare.share_text','litterbox.upload_file','bark.send_notification','diagnostic.ping','email.send'];
+const reviewed=['dub.shorten_url','envshare.share_text','bark.send_notification','diagnostic.ping','email.send'];
 
-test('one private reviewed catalog keeps six exact pinned immutable contracts',async()=>{
+test('one private reviewed catalog keeps five exact pinned immutable contracts',async()=>{
  const dispatcher=actions();
  assert.deepEqual((await dispatcher.listActions()).map(x=>x.action_id),reviewed);
  assert.deepEqual(Object.keys(ACTION_CATALOG),reviewed);
@@ -28,14 +28,14 @@ test('one private reviewed catalog keeps six exact pinned immutable contracts',a
  }
 });
 
-test('legacy Weixin names and digest variations never reach any Provider operation',async()=>{
+test('retired Weixin and Litterbox names and digest variations never reach any Provider operation',async()=>{
  let requests=0;
  const env={CF_VERSION_METADATA:{id:version},BARK_DEVICE_KEY:'123456789012',
   BARK_ENCRYPTION_KEY:'12345678901234567890123456789012',
   DB:{prepare(){requests++;throw Error('legacy D1 forbidden');}}} as never;
  const dispatcher=createActionDispatcher(env);
  const legacy=['weixin.send_text','weixin.notify_download','send_text',
-  'weixin.legacy_send','weixin.send_text.v2','weixin.getReceipt'];
+  'litterbox.upload_file','weixin.legacy_send','weixin.send_text.v2','weixin.getReceipt'];
  for(const actionId of legacy){
   await assert.rejects(()=>dispatcher.getContract(actionId),/unknown_action/);
   await assert.rejects(()=>dispatcher.getContract(actionId,'09af0f808901af3077411d8b5843659188d5a42cd983a3b0efc6b3700adffc67'),/unknown_action/);

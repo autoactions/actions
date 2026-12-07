@@ -30,23 +30,6 @@ function fixture(caller,{dubRedirectMode='original',dubPublicStats=false}={}){
     if(request.url==='https://dub.sh/Abc123' && request.method==='HEAD'){
       return new Response(null,{status:302,headers:{location:dubRedirectMode==='strip-query'?new URL(dubTarget).origin+'/':dubTarget}});
     }
-    if(request.url==='https://litterbox.catbox.moe/resources/internals/api.php'){
-      assert.equal(request.method,'POST');
-      // Litterbox has rejected quoted multipart boundary parameters on some clients.
-      // Verify the actual Workerd outbound Request, not just a Node.js mock body.
-      assert.match(request.headers.get('content-type')||'',
-        /^multipart\/form-data; boundary=[^";\s]+$/);
-      for(const name of ['if-match','if-none-match','if-modified-since','if-unmodified-since']){
-        assert.equal(request.headers.has(name),false);
-      }
-      const form=await request.formData();
-      assert.equal(form.get('reqtype'),'fileupload');
-      assert.equal(form.get('time'),'24h');
-      const selected=form.get('fileToUpload');
-      assert.equal(selected.name,'fixture.txt');
-      assert.equal(await selected.text(),'Litterbox workerd fixture');
-      return new Response('https://litter.catbox.moe/workerd-fixture.txt');
-    }
     if(request.url==='https://envshare.dev/api/v1/store'){
       assert.equal(request.method,'POST');
       const data=await request.json();
@@ -64,7 +47,7 @@ function fixture(caller,{dubRedirectMode='original',dubPublicStats=false}={}){
  return {mf,external:()=>external};
 }
 
-test('one real workerd Service Binding has six reviewed Actions and zero Weixin/Owner routes',async()=>{
+test('one real workerd Service Binding has five reviewed Actions and zero Weixin/Owner routes',async()=>{
  const caller=`export default {async fetch(request,env){const q=new URL(request.url).searchParams;
   const action=q.get('action');
   try{
@@ -79,7 +62,7 @@ test('one real workerd Service Binding has six reviewed Actions and zero Weixin/
   const client=await mf.getWorker('caller');
   const get=path=>client.fetch('https://caller.example/'+path);
   const list=(await(await get('?list=1')).json()).map(x=>x.action_id);
-  assert.deepEqual(list,['dub.shorten_url','envshare.share_text','litterbox.upload_file','bark.send_notification','diagnostic.ping','email.send']);
+  assert.deepEqual(list,['dub.shorten_url','envshare.share_text','bark.send_notification','diagnostic.ping','email.send']);
   for(const action of list){
    const current=await(await get('?contract=1&action='+action)).json();
    assert.equal(current.deployment_id,version);
@@ -89,7 +72,7 @@ test('one real workerd Service Binding has six reviewed Actions and zero Weixin/
    assert.equal((await get('?receipt=1&action='+action)).status,403);
    assert.equal((await get('?binding=1&action='+action)).status,403);
   }
-  for(const legacy of ['weixin.send_text','weixin.notify_download','weixin.legacy_send']){
+  for(const legacy of ['weixin.send_text','weixin.notify_download','weixin.legacy_send','litterbox.upload_file']){
    for(const operation of ['contract=1&','receipt=1&','binding=1&','']){
     const uri='?'+operation+'action='+legacy;
     assert.equal((await get(uri)).status,403,uri);
@@ -243,29 +226,6 @@ test('real private workerd RPC accepts only sealed EnvShare input and returns ID
  }finally{await mf.dispose();}
 });
 
-
-test('real workerd private RPC transports one bounded Litterbox file to fixed multipart host',async()=>{
- const caller=`export default {async fetch(_request,env){
-  const bytes=new TextEncoder().encode('Litterbox workerd fixture');
-  const hex=buf=>Array.from(new Uint8Array(buf),b=>b.toString(16).padStart(2,'0')).join('');
-  const sha256=hex(await crypto.subtle.digest('SHA-256',bytes));
-  const params={file_name:'fixture.txt',size_bytes:bytes.length,sha256,time:'24h'};
-  const canonical=value=>Object.fromEntries(Object.entries(value).sort(([a],[b])=>a.localeCompare(b,'en')));
-  const input_digest=hex(await crypto.subtle.digest('SHA-256',
-   new TextEncoder().encode(JSON.stringify(canonical(params)))));
-  const pin=await env.ACTIONS.getContract('litterbox.upload_file');
-  return Response.json(await env.ACTIONS.execute('litterbox.upload_file',{
-   ...params,bytes,invocation_id:'11111111-1111-4111-8111-111111111111',deployment_id:pin.deployment_id,
-   contract_digest:pin.contract_digest,input_digest}));
- }};`;
- const {mf,external}=fixture(caller);
- try{
-  const reply=await(await(await mf.getWorker('caller')).fetch('https://caller.example/')).json();
-  assert.equal(reply.status,'accepted');
-  assert.equal(reply.download_url,'https://litter.catbox.moe/workerd-fixture.txt');
-  assert.equal(external(),1);
- }finally{await mf.dispose();}
-});
 
 test('real private RPC forwards near-limit UTF-8 structured Email to local native binding',async()=>{
  const email={to:'fixture@example.invalid',subject:'合成日报',text:'中文'.repeat(3000),html:'<p>'+ '报告'.repeat(1050)+'</p>'};
