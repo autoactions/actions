@@ -5,12 +5,32 @@ umask 077
 
 state="$HOME/.config/session-actions"
 profile="$HOME/.bashrc"
+# Bash login shells (including interactive SSH) read only the first readable
+# login file. Runner images can provide .bash_profile without sourcing .bashrc.
+login_profile="$HOME/.profile"
+for candidate in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+    if [[ -f "$candidate" && -r "$candidate" ]]; then
+        login_profile="$candidate"
+        break
+    fi
+done
 npm_prefix="$HOME/.local/session-actions/npm"
 rca_env="$state/rca-env.bash"
 rca_shell="$state/rca-shell"
 begin='# session-actions login begin'
 end='# session-actions login end'
 rclone_helper="$(dirname "$0")/session_rclone.py"
+
+append_profile_hook() {
+    local marker="$1" hook target
+    hook=$(cat) || return 1
+    for target in "$profile" "$login_profile"; do
+        touch "$target" || return 1
+        if ! grep -Fxq "$marker" "$target"; then
+            printf '\n%s\n' "$hook" >> "$target" || return 1
+        fi
+    done
+}
 
 activate_rclone() {
     rm -f "$state/rclone-env.bash" || return 1
@@ -21,22 +41,22 @@ activate_rclone() {
     mkdir -p "$state" || return 1
     chmod 700 "$state" || return 1
     cat > "$state/rclone-env.bash" <<'PROFILE' || return 1
-export PATH="$HOME/.local/session-actions/rclone:$PATH"
+case ":$PATH:" in
+  *":$HOME/.local/session-actions/rclone:"*) ;;
+  *) export PATH="$HOME/.local/session-actions/rclone:$PATH" ;;
+esac
 if [[ -f "$HOME/.config/session-actions/rclone/rclone.conf" ]]; then
   export RCLONE_CONFIG="$HOME/.config/session-actions/rclone/rclone.conf"
 fi
 PROFILE
     chmod 600 "$state/rclone-env.bash" || return 1
-    touch "$profile" || return 1
-    if ! grep -Fxq '# session-actions rclone begin' "$profile"; then
-      cat >> "$profile" <<'PROFILE' || return 1
+    append_profile_hook '# session-actions rclone begin' <<'PROFILE' || return 1
 # session-actions rclone begin
-if [[ ( "${GITHUB_ACTIONS:-}" != true || "${SESSION_ACTION_RCA:-}" == "1" || "${SESSION_ACTION_CODE_SERVER:-}" == "1" ) && -f "$HOME/.config/session-actions/rclone-env.bash" ]]; then
+if [ -n "${BASH_VERSION:-}" ] && { [ "${GITHUB_ACTIONS:-}" != true ] || [ "${SESSION_ACTION_RCA:-}" = 1 ] || [ "${SESSION_ACTION_CODE_SERVER:-}" = 1 ]; } && [ -f "$HOME/.config/session-actions/rclone-env.bash" ]; then
   . "$HOME/.config/session-actions/rclone-env.bash"
 fi
 # session-actions rclone end
 PROFILE
-    fi
 }
 
 activate_optional_rclone() {
@@ -151,27 +171,32 @@ fi
 exec /bin/bash -c "$2"
 SHELL
     chmod 700 "$rca_shell"
-    touch "$profile"
-    if ! grep -Fxq "$begin" "$profile"; then
-      cat >> "$profile" <<'PROFILE'
+    append_profile_hook "$begin" <<'PROFILE'
 # session-actions login begin
-if [[ ( "${GITHUB_ACTIONS:-}" != true || "${SESSION_ACTION_RCA:-}" == "1" ) && -f "$HOME/.config/session-actions/credentials.bash" ]]; then
-  . "$HOME/.config/session-actions/credentials.bash"
-fi
-if [[ -x "$HOME/.local/session-actions/npm/bin/cf" ]]; then
-  export PATH="$HOME/.local/session-actions/npm/bin:$PATH"
+if [ -n "${BASH_VERSION:-}" ]; then
+  if { [ "${GITHUB_ACTIONS:-}" != true ] || [ "${SESSION_ACTION_RCA:-}" = 1 ]; } && [ -f "$HOME/.config/session-actions/credentials.bash" ]; then
+    . "$HOME/.config/session-actions/credentials.bash"
+  fi
+  if [ -x "$HOME/.local/session-actions/npm/bin/cf" ]; then
+    case ":$PATH:" in
+      *":$HOME/.local/session-actions/npm/bin:"*) ;;
+      *) export PATH="$HOME/.local/session-actions/npm/bin:$PATH" ;;
+    esac
+  fi
 fi
 # session-actions login end
 PROFILE
-    fi
     echo 'Optional Ubuntu Session CLI activation complete'
     ;;
   cleanup)
-    if [[ -f "$profile" ]]; then
-      sed -i '/^# session-actions login begin$/,/^# session-actions login end$/d; /^# session-actions rclone begin$/,/^# session-actions rclone end$/d' "$profile"
-    fi
-    rm -f "$state/credentials.bash" "$rca_env" "$rca_shell"
     rclone_cleanup_status=0
+    # Clean every possible login file in case its precedence changed.
+    for target in "$profile" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+      if [[ -f "$target" ]]; then
+        sed -i '/^# session-actions login begin$/,/^# session-actions login end$/d; /^# session-actions rclone begin$/,/^# session-actions rclone end$/d' "$target" || rclone_cleanup_status=1
+      fi
+    done
+    rm -f "$state/credentials.bash" "$rca_env" "$rca_shell"
     rm -f "$state/rclone-env.bash" || rclone_cleanup_status=1
     # Token refresh may leave temporary files or old configuration backups.
     rm -rf -- "$state/rclone" || rclone_cleanup_status=1

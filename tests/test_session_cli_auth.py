@@ -252,6 +252,59 @@ class UbuntuLoginShell(unittest.TestCase):
                     self.assertFalse(config.parent.exists())
                     self.assertNotIn("session-actions", (home / ".bashrc").read_text())
 
+    def test_rclone_and_existing_credentials_in_login_profile_without_bashrc(self):
+        for login_name in (".bash_profile", ".bash_login", ".profile"):
+            with self.subTest(login=login_name), tempfile.TemporaryDirectory() as temp:
+                home = Path(temp)
+                self.setup_home(home)
+                login = home / login_name
+                login.write_text("# existing login file\n")
+                tool = home / ".local/session-actions/rclone/rclone"
+                tool.parent.mkdir(parents=True)
+                tool.write_text("#!/bin/sh\nprintf 'fixture:\\n'\n")
+                tool.chmod(0o700)
+                fixture_scripts = home / "scripts"
+                fixture_scripts.mkdir()
+                script = fixture_scripts / SCRIPT.name
+                shutil.copyfile(SCRIPT, script)
+                helper = SCRIPT.with_name("session_rclone.py").read_text()
+                pinned = "ed7ab1f17876bb006c3df3949a3044959671afd9112362dacaa5dd1647735bc1"
+                self.assertIn(pinned, helper)
+                (fixture_scripts / "session_rclone.py").write_text(
+                    helper.replace(pinned, hashlib.sha256(tool.read_bytes()).hexdigest()))
+                clean = dict(self.clean_env(), HOME=temp, GITHUB_ACTIONS="false")
+                env = dict(clean, GH_TOKEN="synthetic-gh-token",
+                           CLOUDFLARE_API_TOKEN="synthetic-cf-token",
+                           RCLONE_CONFIG_CONTENT="[fixture]\ntype = local\n")
+                # Source the effective login file explicitly to keep the fixture
+                # HOME independent of host /etc/profile; real login Bash is
+                # additionally checked on the disposable Runner.
+                for _ in range(2):
+                    subprocess.run(["bash", str(script), "activate"], check=True,
+                                   env=env, capture_output=True)
+                self.assertEqual(login.read_text().count("# session-actions rclone begin"), 1)
+                self.assertEqual(login.read_text().count("# session-actions login begin"), 1)
+                command = ('. "$HOME/' + login_name + '"; '
+                           'test "$GH_TOKEN" = synthetic-gh-token && '
+                           'test "$CLOUDFLARE_API_TOKEN" = synthetic-cf-token && '
+                           'test -f "$RCLONE_CONFIG" && '
+                           'test "$(command -v rclone)" = "$HOME/.local/session-actions/rclone/rclone"')
+                result = subprocess.run(["bash", "--noprofile", "--norc", "-c", command],
+                                        env=clean, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                blocked = subprocess.run(["bash", "--noprofile", "--norc", "-c",
+                                          '. "$HOME/' + login_name + '"; '
+                                          'test -z "$GH_TOKEN" && test -z "$CLOUDFLARE_API_TOKEN" && '
+                                          'test -z "$RCLONE_CONFIG"'],
+                                         env=dict(clean, GITHUB_ACTIONS="true"),
+                                         capture_output=True, text=True)
+                self.assertEqual(blocked.returncode, 0, blocked.stderr)
+                self.assertNotIn("synthetic-gh-token", login.read_text())
+                subprocess.run(["bash", str(script), "cleanup"], check=True,
+                               env=clean, capture_output=True)
+                self.assertNotIn("session-actions", login.read_text())
+                self.assertIn("# existing login file", login.read_text())
+
     def test_missing_credentials_never_fall_back_to_inferred_git_identity(self):
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp)
