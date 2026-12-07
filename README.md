@@ -26,7 +26,7 @@ Ordinary development does not start a browser or download the GUI image.
 The official Chrome DevTools MCP starts headless host Chrome on demand.
 For human interaction, RCA closes the host browser normally before starting
 a temporary Chrome container using the same Profile and host Chrome version.
-Its GUI uses the existing OTP-protected temporary link. RCA blocks new browser
+Its GUI uses the shared Clerk-protected temporary link. RCA blocks new browser
 calls until ingress and container cleanup and a clean Profile close are confirmed.
 Manual ingress bounds cloudflared request drain to 2s within RCA's dedicated
 5s normal stop grace; other Session tunnels retain their existing behavior.
@@ -88,12 +88,8 @@ can retry without extending its expiry or allocating another slot; excess
 new challenges receive a bounded retry hint. Cleanup confirms the owned Nginx
 process group even after supervisor failure and retains an unconfirmed receipt.
 
-This requires compatible Workflow and RCA Workers before executor
-synchronization; source merge alone is not production authorization. Existing
-Independent Chrome needs compatible Workflow and RCA Worker production releases,
-then executor fork sync and real acceptance before its source migration is live.
-The fixed Ubuntu on-demand browser retains OTP and OWNER_EMAIL until its
-separately authorized GUI lifecycle adaptation passes.
+Compatible Workflow and RCA Workers are required before executor synchronization; source merge alone is not production authorization.
+The fixed Ubuntu on-demand browser uses the same Clerk gate with a live RCA-owned GUI generation and the original parent Session deadline. A compatible RCA Agent and both Workers must be available before executor synchronization. Existing staged OTP sessions are unchanged; retire the actual OWNER_EMAIL variable only after all consumers pass production acceptance.
 
 ### Ubuntu and Windows startup
 

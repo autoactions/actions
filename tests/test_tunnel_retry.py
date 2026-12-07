@@ -78,7 +78,7 @@ case "${*: -1}" in
     printf '%s' '{"code":200,"data":{}}'
     exit 0 ;;
 esac
-if [[ "$SESSION_SERVICE" == code-server || "$SESSION_SERVICE" == chrome ]] && [[ " $* " != *" --dump-header "* ]]; then
+if [[ "$SESSION_SERVICE" != openlist ]] && [[ " $* " != *" --dump-header "* ]]; then
   printf 401
   exit 0
 fi
@@ -93,7 +93,7 @@ while (( $# )); do
       printf 200
       exit 0
     fi
-    if [[ "$SESSION_SERVICE" == code-server || "$SESSION_SERVICE" == chrome ]]; then
+    if [[ "$SESSION_SERVICE" != openlist ]]; then
       printf 'Location: /_session/login\\r\\n' > "$2"
     else
       printf 'Location: https://login.trycloudflare.com/authorize?fixture\\r\\n' > "$2"
@@ -106,7 +106,14 @@ printf 302
 """,
                 "python3": """#!/bin/sh
 case "$1" in
-  */web_session_gate.py) exit 0 ;;
+  */web_session_gate.py)
+    if [ "$2" = managed-serve ]; then
+      mkdir "$RUNNER_TEMP/web-session-gate"
+      printf '23456' > "$RUNNER_TEMP/web-session-gate/port"
+      touch "$RUNNER_TEMP/web-session-gate/ready"
+      exec /bin/sleep 5
+    fi
+    exit 0 ;;
 esac
 exec /usr/bin/python3 "$@"
 """,
@@ -126,7 +133,7 @@ fi
             env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"],
                        RUNNER_TEMP=tmp, GITHUB_STEP_SUMMARY=str(root / "summary"),
                        SESSION_SERVICE=service, SESSION_BROWSER_GUI_PORT="12345",
-                       OWNER_EMAIL="ci@example.com", OUTCOMES=",".join(outcomes),
+                       OUTCOMES=",".join(outcomes),
                        CANCEL=str(int(cancel)), FIXTURE_RESPONSE=response)
             env.pop("DURATION_MINUTES", None)
             if remaining is not None:
@@ -163,7 +170,7 @@ fi
                 self.assertEqual(len(delays), 1)
                 self.assertIn(delays[0], range(15, 18))
                 self.assertEqual(url, "https://fixture.trycloudflare.com\n")
-                self.assertEqual("--allowed-mail" in args, service == "ubuntu-browser")
+                self.assertNotIn("--allowed-mail", args)
                 # The manual ingress has a bounded drain coordinated with RCA's
                 # dedicated service stop grace. Other entrypoints stay unchanged.
                 if service == "ubuntu-browser":
@@ -171,7 +178,7 @@ fi
                 else:
                     self.assertNotIn("--grace-period", args)
                 self.assertIn("http://127.0.0.1:" + {"chrome":"8081","code-server":"8081",
-                              "openlist":"5244","ubuntu-browser":"12345"}[service], args)
+                              "openlist":"5244","ubuntu-browser":"23456"}[service], args)
 
     def test_repeated_429_is_bounded_and_cleans_pid(self):
         code, calls, delays, url, _, output, pid = self.invoke(["429"] * 3)

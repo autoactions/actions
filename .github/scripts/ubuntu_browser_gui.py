@@ -355,9 +355,15 @@ class ManualBrowser:
         if directory.parent != self.root.parent or not directory.name.startswith("browser-access-"):
             raise ValueError("invalid browser access directory")
         private_directory(directory)
-        owner = (tools / "owner-email").read_text(encoding="utf-8")
+        identity = json.loads((tools / "session-identity.json").read_text(encoding="ascii"))
+        if (set(identity) != {"attempt_id", "run_id", "run_attempt", "deadline"} or
+                not isinstance(identity["attempt_id"], str) or
+                not re.fullmatch(r"[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}", identity["attempt_id"]) or
+                any(type(identity[k]) is not int or identity[k] <= 0 for k in ("run_id", "run_attempt", "deadline")) or
+                not time.time() < identity["deadline"] <= time.time() + 300 * 60):
+            raise ValueError("invalid parent Session identity or deadline")
         # Keep the existing local lifecycle lock only for preparation; the
-        # managed service then becomes the existing OTP Tunnel process.
+        # managed service then owns the shared Gate and Tunnel process group.
         with (self.root.parent / "browser-gui.lock").open("a") as stream:
             fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if self.container() is not None or self.root.exists():
@@ -366,7 +372,9 @@ class ManualBrowser:
         os.execve("/usr/bin/bash", ["bash", str(tools / "start-tunnel.sh")], {
             "PATH": "/usr/bin:/bin", "RUNNER_TEMP": str(directory),
             "SESSION_SERVICE": "ubuntu-browser", "SESSION_BROWSER_GUI_PORT": str(info["port"]),
-            "OWNER_EMAIL": owner,
+            "ATTEMPT_ID": identity["attempt_id"], "GITHUB_RUN_ID": str(identity["run_id"]),
+            "GITHUB_RUN_ATTEMPT": str(identity["run_attempt"]),
+            "SESSION_BROWSER_PARENT_DEADLINE": str(identity["deadline"]),
         })
 
     def remove_container(self, info):

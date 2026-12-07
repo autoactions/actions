@@ -43,7 +43,7 @@ docker run --detach --rm --name session-chrome \
   "$image" >/dev/null
 
 # Confirm the local GUI is reachable. No remote access exists until the
-# *separately verified* email-OTP Cloudflare Tunnel is started.
+# *separately verified* Clerk-gated Cloudflare Tunnel is started.
 ready=false
 for _ in $(seq 1 90); do
   status="$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 3 http://127.0.0.1:3000/ || true)"

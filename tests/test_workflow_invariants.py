@@ -245,20 +245,16 @@ class SessionWorkflowInvariants(unittest.TestCase):
         self.assertIn("session-tunnel-url", tunnel)
         self.assertIn("GITHUB_STEP_SUMMARY", tunnel)
         self.assertIn("Cloudflare Tunnel exited before Ready", tunnel)
-        self.assertIn('OWNER_EMAIL', tunnel)
-        self.assertIn("--allowed-mail", tunnel)
-        self.assertIn('"$binary" tunnel --help', tunnel)
-        self.assertIn('tunnel --no-autoupdate --url "http://127.0.0.1:$port" >', tunnel)
+        self.assertNotIn('OWNER_EMAIL', tunnel)
+        self.assertNotIn("--allowed-mail", tunnel)
+        self.assertIn('tunnel --no-autoupdate --url "http://127.0.0.1:$port"', tunnel)
 
-        self.assertIn('if [[ "$email_gate" == true ]]', tunnel)
         self.assertIn('chrome|code-server) port=8081', tunnel)
         self.assertIn('web_session_gate.py', tunnel)
         self.assertIn('/_session/login', tunnel)
         self.assertIn('if [[ "$service" == openlist ]]', tunnel)
         self.assertIn('"$candidate/api/public/settings"', tunnel)
         self.assertIn('r.get("code")==200', tunnel)
-        self.assertIn('login.trycloudflare.com/authorize', tunnel)
-        self.assertIn("email one-time PIN is the only access gate", tunnel)
         self.assertIn("OpenList handles user login and guest permissions", tunnel)
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         self.assertIn("SESSION_SERVICE: ${{ matrix.service }}", ci)
@@ -266,35 +262,15 @@ class SessionWorkflowInvariants(unittest.TestCase):
         self.assertNotIn("Complete the email one-time PIN gate", tunnel)
         self.assertNotIn('secrets.SESSION_SERVICE_PASSWORD', tunnel)
 
-    def test_tunnel_help_feature_probe_handles_long_output_without_sigpipe(self):
-        """The guarded cloudflared help probe must drain stdout under pipefail.
-
-        A grep -q early match closes the pipe and can make cloudflared exit 141,
-        before it has even started the protected Tunnel.
-        """
-        import shlex
-        import subprocess
-        import sys
-
+    def test_ubuntu_gui_gate_has_no_email_or_detached_process_fallback(self):
         tunnel = (ROOT / ".github/scripts/start-tunnel.sh").read_text()
-        match = re.search(r'(?m)^\s*"\$binary" tunnel --help 2>&1 \| (.+)$', tunnel)
-        self.assertIsNotNone(match)
-        probe = match.group(1)
-        self.assertEqual(probe, "grep -F -- '--allowed-mail' >/dev/null")
-        # The producer uses POSIX shell paths. Windows still checks the exact
-        # guarded probe above; exercise SIGPIPE behavior on native POSIX.
-        if sys.platform == "win32":
-            return
-        producer_code = "import sys; sys.stdout.write('--allowed-mail\\n' + 'x'*1000000)"
-        producer = shlex.quote(sys.executable) + " -c " + shlex.quote(producer_code)
-        check = subprocess.run(
-            ["bash", "-c", "set -o pipefail; " + producer + " | " + probe],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        self.assertEqual(check.returncode, 0, check.stderr)
+        workflow = (ROOT / ".github/workflows/ubuntu.yml").read_text()
+        self.assertIn("managed-serve", tunnel)
+        self.assertIn('wait -n "$pid" "$gate_pid"', tunnel)
+        self.assertIn("session-identity.json", workflow)
+        self.assertIn("web_session_gate.py", workflow)
+        self.assertNotIn("OWNER_EMAIL", workflow)
+        self.assertNotIn("--allowed-mail", tunnel)
 
     def test_windows_rdp_uses_existing_account_and_private_firewall(self):
         rdp = (ROOT / ".github/scripts/windows-rdp.ps1").read_text()

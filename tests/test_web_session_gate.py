@@ -374,7 +374,54 @@ class ServicePortTests(unittest.TestCase):
                 self.assertEqual(gate.backend_port(root),port)
                 self.assertIn(f"proxy_pass http://127.0.0.1:{port};",
                               gate.proxy_config(backend_port=gate.backend_port(root)))
-            for invalid in ("openlist","ubuntu-browser","../3000",""):
+            for invalid in ("openlist","../3000",""):
                 (root/"service").write_text(invalid)
                 with self.assertRaisesRegex(ValueError,"unknown gate service"):
                     gate.backend_port(root)
+
+
+class ManagedGateTests(unittest.TestCase):
+    def test_expired_parent_cannot_create_a_gate(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {
+            "SESSION_SERVICE":"ubuntu-browser","ATTEMPT_ID":ATTEMPT,"GITHUB_RUN_ID":"42",
+            "GITHUB_RUN_ATTEMPT":"1","SESSION_BROWSER_PARENT_DEADLINE":str(int(time.time())-1),
+            "SESSION_BROWSER_GUI_PORT":"12345"}):
+            root=Path(td)/"web-session-gate"
+            with self.assertRaisesRegex(ValueError,"deadline"):
+                gate.managed_serve(root)
+            self.assertFalse(root.exists())
+
+    @unittest.skipUnless(Path("/usr/sbin/nginx").is_file(), "Nginx required")
+    def test_managed_gate_uses_dynamic_ports_and_exits_with_parent_deadline(self):
+        backend=http.server.ThreadingHTTPServer(("127.0.0.1",0),Echo)
+        backend.daemon_threads=True
+        threading.Thread(target=backend.serve_forever,daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                root=Path(td)/"web-session-gate"
+                env=dict(os.environ,RUNNER_TEMP=td,SESSION_SERVICE="ubuntu-browser",
+                         ATTEMPT_ID=ATTEMPT,GITHUB_RUN_ID="42",GITHUB_RUN_ATTEMPT="1",
+                         SESSION_BROWSER_PARENT_DEADLINE=str(int(time.time())+4),
+                         SESSION_BROWSER_GUI_PORT=str(backend.server_port))
+                proc=subprocess.Popen([sys.executable,str(SCRIPT),"managed-serve"],env=env,
+                                      start_new_session=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                try:
+                    for _ in range(50):
+                        if proc.poll() is not None:self.fail("managed gate exited early")
+                        if (root/"ready").is_file():break
+                        time.sleep(.05)
+                    else:self.fail("managed gate not ready")
+                    port=gate.gate_port(root)
+                    self.assertNotEqual(port,backend.server_port)
+                    gate.publish_origin(root,ORIGIN)
+                    self.assertEqual(gate.check_local(root),ORIGIN)
+                    self.assertEqual(os.getpgid(int((root/"nginx.pid").read_text())),proc.pid)
+                    self.assertEqual(proc.wait(timeout=8),0)
+                    self.assertFalse((root/"ready").exists())
+                    with self.assertRaises(OSError):socket.create_connection(("127.0.0.1",port),timeout=.5)
+                finally:
+                    try:os.killpg(proc.pid,signal.SIGKILL)
+                    except ProcessLookupError:pass
+                    proc.wait(timeout=3)
+        finally:
+            backend.shutdown();backend.server_close()

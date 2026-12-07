@@ -14,25 +14,9 @@ case "$service" in
   *) echo 'Unknown tunnel service' >&2; exit 1 ;;
 esac
 
-# Code-server and independent Chrome use the same local Clerk gate.
-# Ubuntu on-demand browser retains its separately owned OTP ingress.
-# OpenList handles its own native login and guest permissions.
-email_gate=false
-if [[ "$service" == ubuntu-browser ]]; then email_gate=true; fi
-allowed_mail=''
-if [[ "$email_gate" == true ]]; then
-  allowed_mail="${OWNER_EMAIL:-}"
-  # Match the whole mailbox: no whitespace, lists, wildcard, malformed dot
-  # placement or malformed domain labels. Never normalize or choose a recipient.
-  email_pattern='^[A-Za-z0-9_%+-]+(\.[A-Za-z0-9_%+-]+)*@([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$'
-  if [[ ! "$allowed_mail" =~ $email_pattern ]]; then
-    echo 'OWNER_EMAIL must contain exactly one explicit email address' >&2
-    exit 1
-  fi
-fi
-unset OWNER_EMAIL
-
-# Official immutable cloudflared 2026.10.3 linux-amd64 with protected Quick Tunnel support.
+# All protected GUIs use the shared Clerk gate. OpenList owns native auth.
+# Ubuntu's gate remains a child of its existing RCA-managed ingress group.
+# Official immutable cloudflared 2026.10.3 linux-amd64 for Quick Tunnels.
 binary="$RUNNER_TEMP/cloudflared"
 prepare_started=$SECONDS
 if [[ "$service" != chrome || ! -f "$binary" ]]; then
@@ -46,11 +30,6 @@ printf '%s  %s\n' '053b80b0a23031a038fdbf3c073f59f82b8f1f152aa67971d7383ffafc0db
   sha256sum --check --status
 chmod 0700 "$binary"
 "$binary" --version | grep -Fq '2026.10.3'
-if [[ "$email_gate" == true ]]; then
-  # Consume the entire help stream: grep -q may close early and trigger SIGPIPE (141) under pipefail.
-  "$binary" tunnel --help 2>&1 | grep -F -- '--allowed-mail' >/dev/null
-fi
-
 printf 'Cloudflared verification: %ds\n' "$((SECONDS - verify_started))"
 if [[ "${1:-}" == prepare ]]; then
   exit 0
@@ -69,12 +48,24 @@ fi
 # Ubuntu GUI is additionally bounded by the existing RCA opening deadline and
 # managed process group; its private RUNNER_TEMP is not the Job's RUNNER_TEMP.
 rm -f -- "$RUNNER_TEMP/session-tunnel-url" "$RUNNER_TEMP/session-tunnel-url.tmp"
-if [[ "$service" == code-server || "$service" == chrome ]]; then
+if [[ "$service" == ubuntu-browser ]]; then
+  python3 "$script_dir/web_session_gate.py" managed-serve >"$RUNNER_TEMP/web-session-gate.log" 2>&1 &
+  gate_pid=$!
+  for ((i=0;i<60;i++)); do
+    kill -0 "$gate_pid" 2>/dev/null || exit 1
+    [[ -f "$RUNNER_TEMP/web-session-gate/ready" ]] && break
+    sleep .1
+  done
+  [[ -f "$RUNNER_TEMP/web-session-gate/ready" ]] || exit 1
+  port="$(cat "$RUNNER_TEMP/web-session-gate/port")"
+  [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) || exit 1
+elif [[ "$service" == code-server || "$service" == chrome ]]; then
   python3 "$script_dir/web_session_gate.py" start
 fi
 tunnel_started=$SECONDS
 wait_ready() {
   while (( SECONDS < deadline )); do
+    if [[ "$service" == ubuntu-browser ]] && ! kill -0 "$gate_pid" 2>/dev/null; then return 1; fi
     if ! kill -0 "$pid" 2>/dev/null; then
       local exit_status=0
       wait "$pid" || exit_status=$?
@@ -106,14 +97,14 @@ wait_ready() {
       fi
       if [[ "$service" == openlist ]]; then
         # A public Tunnel is Ready only when the actual OpenList public API is
-        # reachable anonymously. An OTP redirect or generic HTTP 200 cannot pass.
+        # reachable anonymously. An authentication redirect or generic HTTP 200 cannot pass.
         if curl --fail --silent --show-error --max-time "$probe_timeout" "$candidate/api/public/settings" 2>/dev/null |
           python3 -c 'import json,sys; r=json.load(sys.stdin); sys.exit(0 if isinstance(r,dict) and r.get("code")==200 and isinstance(r.get("data"),dict) else 1)' 2>/dev/null &&
           (( SECONDS < deadline )) && kill -0 "$pid" 2>/dev/null; then
           url="$candidate"
           return 0
         fi
-      elif [[ "$service" == code-server || "$service" == chrome ]]; then
+      else
         # The actual allocated locator binds the otherwise closed local gate.
         python3 "$script_dir/web_session_gate.py" origin "$candidate" || return 1
         headers="$RUNNER_TEMP/session-tunnel-headers"
@@ -133,17 +124,6 @@ wait_ready() {
             url="$candidate"
             return 0
           fi
-        fi
-      else
-        # Protected sessions must redirect anonymous GETs to the OTP broker.
-        headers="$RUNNER_TEMP/session-tunnel-headers"
-        : >"$headers" || return 1
-        status="$(curl --silent --show-error --max-time "$probe_timeout" --dump-header "$headers" --output /dev/null --write-out '%{http_code}' "$candidate/" 2>/dev/null || true)"
-        location="$(awk 'tolower($1) == "location:" { gsub(/\r/, "", $2); print $2 }' "$headers" 2>/dev/null | tail -n 1 || true)"
-        if [[ "$status" == 302 && "$location" == https://login.trycloudflare.com/authorize\?* ]] &&
-          (( SECONDS < deadline )) && kill -0 "$pid" 2>/dev/null; then
-          url="$candidate"
-          return 0
         fi
       fi
     fi
@@ -166,17 +146,11 @@ for attempt in 1 2 3; do
   locator_seen=false
   locator_elapsed=0
   connection_seen=false
-  if [[ "$email_gate" == false ]]; then
-    "$binary" tunnel --no-autoupdate --url "http://127.0.0.1:$port" >"$log" 2>&1 &
-  else
-    drain=()
-    if [[ "$service" == ubuntu-browser ]]; then
-      # RCA gives this owned ingress five seconds for normal group cleanup.
-      # Bound cloudflared's request drain within that budget, not its 30s default.
-      drain=(--grace-period 2s)
-    fi
-    "$binary" tunnel --no-autoupdate --url "http://127.0.0.1:$port" --allowed-mail "$allowed_mail" "${drain[@]}" >"$log" 2>&1 &
+  drain=()
+  if [[ "$service" == ubuntu-browser ]]; then
+    drain=(--grace-period 2s)
   fi
+  "$binary" tunnel --no-autoupdate --url "http://127.0.0.1:$port" "${drain[@]}" >"$log" 2>&1 &
   pid=$!
   printf '%s\n' "$pid" >"$RUNNER_TEMP/session-tunnel.pid"
   result=0
@@ -200,11 +174,13 @@ if [[ "$connection_seen" == false ]]; then
   echo 'Quick Tunnel connection registration marker not observed before Ready'
 fi
 if [[ "$service" == ubuntu-browser ]]; then
+  python3 "$script_dir/web_session_gate.py" check-local
+  kill -0 "$gate_pid" 2>/dev/null && kill -0 "$pid" 2>/dev/null || exit 1
   printf '%s\n' "$url" >"$RUNNER_TEMP/session-tunnel-url.tmp"
   mv -- "$RUNNER_TEMP/session-tunnel-url.tmp" "$RUNNER_TEMP/session-tunnel-url"
-  # The RCA supervisor owns this foreground shell and cloudflared as a
-  # single process group. Never publish this locator to a Job summary.
-  wait "$pid"
+  # The RCA supervisor owns the shell, Gate and tunnel as one group.
+  # Either dependency exiting ends the ingress; supervisor cleans up.
+  wait -n "$pid" "$gate_pid"
   exit $?
 fi
 printf '%s\n' "$url" >"$RUNNER_TEMP/session-tunnel-url"
@@ -212,7 +188,5 @@ if [[ "$service" == openlist ]]; then
   printf '### %s Session\n\nTunnel: %s\n\nOpenList handles user login and guest permissions; this public URL has no Cloudflare email gate. The tunnel expires with the GitHub Job.\n' "$service" "$url" >> "$GITHUB_STEP_SUMMARY"
 elif [[ "$service" == code-server || "$service" == chrome ]]; then
   printf '### %s Session\n\nTunnel: %s\n\nOwner access uses Clerk through the local Session gate. The tunnel expires with the GitHub Job.\n' "$service" "$url" >> "$GITHUB_STEP_SUMMARY"
-else
-  printf '### %s Session\n\nTunnel: %s\n\nThe email one-time PIN is the only access gate. The tunnel expires with the GitHub Job.\n' "$service" "$url" >> "$GITHUB_STEP_SUMMARY"
 fi
 echo 'Cloudflare Tunnel is ready; locator recorded in the GitHub Job summary'

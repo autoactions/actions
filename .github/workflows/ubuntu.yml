@@ -164,14 +164,12 @@ jobs:
         if: ${{ inputs.session_mode == 'fixed' }}
         continue-on-error: true
         shell: bash
-        env:
-          OWNER_EMAIL: ${{ vars.OWNER_EMAIL }}
         run: |
           set -euo pipefail
           umask 077
           install -d -m 700 "$RUNNER_TEMP/session-rca" "$RUNNER_TEMP/session-rca/browser-gui-tools"
-          install -m 600 .github/scripts/{ubuntu_browser_gui.py,start-chrome.sh,start-tunnel.sh,tunnel-diagnostics.py,session_idle.py} "$RUNNER_TEMP/session-rca/browser-gui-tools/"
-          printf '%s' "$OWNER_EMAIL" > "$RUNNER_TEMP/session-rca/browser-gui-tools/owner-email"
+          install -m 600 .github/scripts/{ubuntu_browser_gui.py,start-chrome.sh,start-tunnel.sh,tunnel-diagnostics.py,session_idle.py,web_session_gate.py} "$RUNNER_TEMP/session-rca/browser-gui-tools/"
+          PYTHONPATH=.github/scripts python3 -c 'import json,os; from session_action import recorded_start,session_duration_minutes; print(json.dumps(dict(attempt_id=os.environ["ATTEMPT_ID"],run_id=int(os.environ["GITHUB_RUN_ID"]),run_attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]),deadline=recorded_start()+60*session_duration_minutes())))' > "$RUNNER_TEMP/session-rca/browser-gui-tools/session-identity.json"
       - name: Start optional reviewed Session RCA after signed Ready
         id: rca_bootstrap
         continue-on-error: true
