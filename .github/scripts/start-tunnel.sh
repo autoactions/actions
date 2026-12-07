@@ -49,6 +49,24 @@ fi
 # managed process group; its private RUNNER_TEMP is not the Job's RUNNER_TEMP.
 rm -f -- "$RUNNER_TEMP/session-tunnel-url" "$RUNNER_TEMP/session-tunnel-url.tmp"
 if [[ "$service" == ubuntu-browser ]]; then
+  # The foreground RCA service owns both background children. Revoke the
+  # locator and finish their shutdown even when startup fails before Ready.
+  cleanup_managed_ingress() {
+    local status=$?
+    trap - EXIT
+    # A repeated stop signal must not interrupt the existing shutdown.
+    trap '' TERM INT
+    rm -f -- "$RUNNER_TEMP/session-tunnel-url" "$RUNNER_TEMP/session-tunnel-url.tmp" "$RUNNER_TEMP/session-tunnel.pid" || true
+    local child
+    for child in $(jobs -pr); do
+      kill -TERM "$child" 2>/dev/null || true
+    done
+    wait || true
+    exit "$status"
+  }
+  trap cleanup_managed_ingress EXIT
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
   python3 "$script_dir/web_session_gate.py" managed-serve >"$RUNNER_TEMP/web-session-gate.log" 2>&1 &
   gate_pid=$!
   for ((i=0;i<60;i++)); do
@@ -150,12 +168,17 @@ for attempt in 1 2 3; do
   if [[ "$service" == ubuntu-browser ]]; then
     drain=(--grace-period 2s)
   fi
+  printf 'Quick Tunnel allocation attempt %d/3 at %s\n' "$attempt" "$(date -u +%FT%TZ)"
   "$binary" tunnel --no-autoupdate --url "http://127.0.0.1:$port" "${drain[@]}" >"$log" 2>&1 &
   pid=$!
   printf '%s\n' "$pid" >"$RUNNER_TEMP/session-tunnel.pid"
   result=0
   wait_ready || result=$?
-  if (( result == 0 )); then break; fi
+  case "$result" in
+    0) echo "Quick Tunnel attempt $attempt/3: ready"; break ;;
+    42) echo "Quick Tunnel attempt $attempt/3: provisioning_429" >&2 ;;
+    *) echo "Quick Tunnel attempt $attempt/3: failed" >&2 ;;
+  esac
   if (( result != 42 )); then exit 1; fi
   if (( attempt == 3 )); then
     echo 'Quick Tunnel provisioning rate limited; attempts exhausted' >&2

@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import tempfile
 import time
@@ -12,7 +13,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / ".github/scripts/start-tunnel.sh"
 
 @unittest.skipUnless(os.name == "posix", "Bash Tunnel shell tests require a POSIX Runner")
 class TunnelRetryTests(unittest.TestCase):
-    def invoke(self, outcomes, service="chrome", remaining=None, cancel=False, response="valid"):
+    def invoke(self, outcomes, service="chrome", remaining=None, cancel=False, response="valid", real_gate=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             bin_dir = root / "bin"
@@ -38,7 +39,15 @@ else:
     if outcome == "ready":
         print("https://fixture.trycloudflare.com", flush=True)
         print("Registered tunnel connection", flush=True)
-        time.sleep(1.0)
+        if os.environ["SESSION_SERVICE"] == "ubuntu-browser":
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                if (r / "session-tunnel-url").exists():
+                    (r / "published-url").write_text((r / "session-tunnel-url").read_text())
+                    break
+                time.sleep(.02)
+        else:
+            time.sleep(1.0)
     elif outcome == "allocated":
         print("https://fixture.trycloudflare.com", flush=True)
         print("quick tunnel provisioning failed with status 429", flush=True)
@@ -108,10 +117,11 @@ printf 302
 case "$1" in
   */web_session_gate.py)
     if [ "$2" = managed-serve ]; then
+      if [ "$REAL_GATE" = 1 ]; then exec /usr/bin/python3 "$@"; fi
       mkdir "$RUNNER_TEMP/web-session-gate"
       printf '23456' > "$RUNNER_TEMP/web-session-gate/port"
       touch "$RUNNER_TEMP/web-session-gate/ready"
-      exec /bin/sleep 5
+      exec /bin/sleep 60
     fi
     exit 0 ;;
 esac
@@ -121,7 +131,7 @@ exec /usr/bin/python3 "$@"
                 "sleep": """#!/bin/sh
 if [ "$1" -ge 15 ]; then
   printf '%s\\n' "$1" >> "$RUNNER_TEMP/backoffs"
-  if [ "$CANCEL" = 1 ]; then exit 143; fi
+  if [ "$CANCEL" = 1 ]; then kill -TERM "$PPID"; exit 143; fi
 fi
 /bin/sleep 0.06
 """,
@@ -134,7 +144,9 @@ fi
                        RUNNER_TEMP=tmp, GITHUB_STEP_SUMMARY=str(root / "summary"),
                        SESSION_SERVICE=service, SESSION_BROWSER_GUI_PORT="12345",
                        OUTCOMES=",".join(outcomes),
-                       CANCEL=str(int(cancel)), FIXTURE_RESPONSE=response)
+                       CANCEL=str(int(cancel)), FIXTURE_RESPONSE=response, REAL_GATE=str(int(real_gate)),
+                       ATTEMPT_ID="123e4567-e89b-42d3-a456-426614174000", GITHUB_RUN_ID="42",
+                       GITHUB_RUN_ATTEMPT="1", SESSION_BROWSER_PARENT_DEADLINE=str(int(time.time())+180))
             env.pop("DURATION_MINUTES", None)
             if remaining is not None:
                 env["DURATION_MINUTES"] = "1"
@@ -145,7 +157,16 @@ fi
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     text=True, start_new_session=True)
             try:
-                stdout, stderr = proc.communicate(timeout=10)
+                stdout, stderr = proc.communicate(timeout=15)
+                if service == "ubuntu-browser":
+                    for name in ("session-tunnel-url", "session-tunnel-url.tmp", "session-tunnel.pid"):
+                        self.assertFalse((root / name).exists(), name)
+                if real_gate:
+                    self.assertFalse((root / "web-session-gate" / "ready").exists(),
+                                     "managed Gate still Ready after launch script exited")
+                    gate_port = int((root / "web-session-gate" / "port").read_text())
+                    with self.assertRaises(OSError):
+                        socket.create_connection(("127.0.0.1", gate_port), timeout=.5)
             finally:
                 try:
                     os.killpg(proc.pid, signal.SIGTERM)
@@ -158,7 +179,7 @@ fi
                 return p.read_text() if p.exists() else ""
             return (proc.returncode, int(read("calls") or "0"),
                     [int(s) for s in read("backoffs").splitlines()],
-                    read("session-tunnel-url"), read("args"), stdout + stderr,
+                    read("published-url") or read("session-tunnel-url"), read("args"), stdout + stderr,
                     (root / "session-tunnel.pid").exists())
 
     def test_429_then_success_for_all_four_entrypoints(self):
@@ -187,6 +208,24 @@ fi
         self.assertEqual(len(delays), 2)
         self.assertIn(delays[1], range(30, 33))
         self.assertIn("attempts exhausted", output)
+        self.assertFalse(url or pid)
+
+    @unittest.skipUnless(Path("/usr/sbin/nginx").is_file(), "Nginx required")
+    def test_ubuntu_repeated_429_terminates_real_gate_before_exit(self):
+        code, calls, delays, url, _, output, pid = self.invoke(["429"] * 3, "ubuntu-browser", real_gate=True)
+        self.assertNotEqual(code, 0, output)
+        self.assertEqual(calls, 3)
+        self.assertEqual(len(delays), 2)
+        self.assertFalse(url or pid)
+        self.assertIn("attempts exhausted", output)
+        self.assertEqual(output.count("provisioning_429"), 3)
+
+    @unittest.skipUnless(Path("/usr/sbin/nginx").is_file(), "Nginx required")
+    def test_ubuntu_cancel_during_backoff_terminates_real_gate(self):
+        code, calls, delays, url, _, output, pid = self.invoke(["429"], "ubuntu-browser", cancel=True, real_gate=True)
+        self.assertEqual(code, 143, output)
+        self.assertEqual(calls, 1)
+        self.assertEqual(len(delays), 1)
         self.assertFalse(url or pid)
 
     def test_only_explicit_unallocated_creation_rejection_can_retry(self):
