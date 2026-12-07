@@ -166,6 +166,38 @@ class UbuntuLoginShell(unittest.TestCase):
             self.assertFalse(shell.exists())
             self.assertNotIn("session-actions", (home / ".bashrc").read_text())
 
+    def test_rclone_hook_failure_preserves_existing_auth(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            fakebin, _ = self.setup_home(home)
+            hook = home / ".config/session-actions/rclone-env.bash"
+            hook.mkdir(parents=True)  # rm -f must fail on a directory
+            env = dict(self.clean_env(), HOME=temp,
+                       PATH=str(fakebin) + ":" + os.environ["PATH"],
+                       GH_TOKEN="synthetic-gh-token", CLOUDFLARE_API_TOKEN="synthetic-cf-token",
+                       CLOUDFLARE_ACCOUNT_ID="synthetic-account",
+                       GIT_USER_NAME="Spec User", GIT_USER_EMAIL="spec@example.invalid",
+                       RCLONE_CONFIG_CONTENT="synthetic-rclone-secret")
+            result = subprocess.run(["bash", str(SCRIPT), "activate"], env=env,
+                                    text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Optional rclone activation unavailable", result.stdout)
+            fresh = dict(self.clean_env(), HOME=temp, GITHUB_ACTIONS="false")
+            result = self.run_shell(fresh, 'test "$GH_TOKEN" = synthetic-gh-token && '
+                                    'test "$CLOUDFLARE_API_TOKEN" = synthetic-cf-token && '
+                                    'test "$(git config --global user.name)" = "Spec User" && '
+                                    'test -z "$RCLONE_CONFIG" && test -z "$RCLONE_CONFIG_CONTENT"')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            config = home / ".config/session-actions/rclone/rclone.conf"
+            config.parent.mkdir()
+            config.write_text("synthetic")
+            result = subprocess.run(["bash", str(SCRIPT), "cleanup"], env=env,
+                                    text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(config.parent.exists())
+            self.assertFalse((hook.parent / "credentials.bash").exists())
+            self.assertFalse((hook.parent / "rca-env.bash").exists())
+
     def test_rclone_fresh_bash_and_code_server_terminal(self):
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp)

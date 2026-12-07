@@ -696,6 +696,28 @@ jobs:
             & $Script -Mode Cleanup
             $env:RCLONE_CONFIG_CONTENT = $ConfigContent
           }
+          # Simulate a filesystem failure limited to the legacy rclone profile.
+          # Prove the existing credential and SSH setup still finish.
+          $LegacyProfile = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'WindowsPowerShell\profile.ps1'
+          $LegacyBackup = "$LegacyProfile.spec162-ci"
+          $HadLegacyProfile = Test-Path -LiteralPath $LegacyProfile
+          if ($HadLegacyProfile) { Move-Item -LiteralPath $LegacyProfile -Destination $LegacyBackup }
+          try {
+            New-Item -ItemType Directory -Path $LegacyProfile -Force | Out-Null
+            New-Item -Path 'HKLM:\SOFTWARE\OpenSSH' -Force | Out-Null
+            New-ItemProperty -Path 'HKLM:\SOFTWARE\OpenSSH' -Name DefaultShell -Value $env:ComSpec -PropertyType String -Force | Out-Null
+            $env:RUNNER_ENVIRONMENT = 'github-hosted'
+            & $Script -Mode Activate
+            $ExpectedShell = Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe'
+            if ((Get-ItemPropertyValue -Path 'HKLM:\SOFTWARE\OpenSSH' -Name DefaultShell) -ne $ExpectedShell) { throw 'Legacy rclone failure interrupted SSH configuration' }
+            if ([IO.File]::ReadAllText((Join-Path $HOME '.session-actions/auth/github.token')) -ne 'synthetic-gh-token') { throw 'Existing GitHub auth failed' }
+            if ([IO.File]::ReadAllText((Join-Path $HOME '.session-actions/auth/cloudflare.token')) -ne 'synthetic-cf-token') { throw 'Existing Cloudflare auth failed' }
+          } finally {
+            Remove-Item -LiteralPath $LegacyProfile -Force -Recurse
+            if ($HadLegacyProfile) { Move-Item -LiteralPath $LegacyBackup -Destination $LegacyProfile }
+            & $Script -Mode Cleanup
+            $env:RCLONE_CONFIG_CONTENT = $ConfigContent
+          }
           try {
             & $Script -Mode Activate
             if (-not (Test-Path (Join-Path $HOME '.session-actions/auth/github.token'))) {

@@ -171,11 +171,15 @@ if ($env:GITHUB_ACTIONS -ne 'true' -and (Test-Path -LiteralPath $rcloneFile)) {
         [IO.File]::AppendAllText($ProfilePath, [Environment]::NewLine + $Hook + [Environment]::NewLine, $Encoding)
 
         # RDP can also launch Windows PowerShell 5.1; expose only rclone there.
-        if ($LegacyProfile -ne $ProfilePath) {
-            New-Item -ItemType Directory -Path (Split-Path -Parent $LegacyProfile) -Force | Out-Null
-            Remove-ProfileHook $LegacyProfile
-            $LegacyHook = "# session-actions login begin" + [Environment]::NewLine + $RcloneHook + [Environment]::NewLine + "# session-actions login end"
-            [IO.File]::AppendAllText($LegacyProfile, [Environment]::NewLine + $LegacyHook + [Environment]::NewLine, $Encoding)
+        try {
+            if ($LegacyProfile -ne $ProfilePath) {
+                New-Item -ItemType Directory -Path (Split-Path -Parent $LegacyProfile) -Force | Out-Null
+                Remove-ProfileHook $LegacyProfile
+                $LegacyHook = "# session-actions login begin" + [Environment]::NewLine + $RcloneHook + [Environment]::NewLine + "# session-actions login end"
+                [IO.File]::AppendAllText($LegacyProfile, [Environment]::NewLine + $LegacyHook + [Environment]::NewLine, $Encoding)
+            }
+        } catch {
+            Write-Output 'Optional legacy PowerShell rclone profile unavailable'
         }
 
         # OpenSSH defaults to cmd.exe; switch only the disposable hosted Runner.
@@ -194,10 +198,10 @@ if ($env:GITHUB_ACTIONS -ne 'true' -and (Test-Path -LiteralPath $rcloneFile)) {
     }
     'Cleanup' {
         Remove-ProfileHook
-        if ($LegacyProfile -ne $ProfilePath) { Remove-ProfileHook $LegacyProfile }
         if (Test-Path -LiteralPath $Auth) {
             Remove-Item -LiteralPath $Auth -Recurse -Force -ErrorAction SilentlyContinue
         }
+        if ($LegacyProfile -ne $ProfilePath) { Remove-ProfileHook $LegacyProfile }
         Write-Output 'Windows Session CLI credential material removed'
     }
 }

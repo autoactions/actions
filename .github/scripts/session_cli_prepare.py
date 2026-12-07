@@ -13,9 +13,14 @@ BUDGET = 110 if WINDOWS else 170
 
 def install(rclone_only=False):
     # Both installers are children of the same bounded preparation process.
-    rclone = subprocess.Popen([sys.executable, str(SCRIPT.with_name("session_rclone.py")), "install"])
+    rclone = None
+    try:
+        rclone = subprocess.Popen([sys.executable, str(SCRIPT.with_name("session_rclone.py")), "install"],
+                                  stdin=subprocess.DEVNULL)
+    except OSError:
+        print("Optional rclone preparation unavailable", flush=True)
     if rclone_only:
-        return rclone.wait()
+        return rclone.wait() if rclone is not None else 1
     command = (["pwsh", "-NoProfile", "-NonInteractive", "-File",
                 str(SCRIPT.with_name("session-cli-windows.ps1")), "-Mode", "Install"]
                if WINDOWS else ["bash", str(SCRIPT.with_name("session-cli-ubuntu.sh")), "install"])
@@ -27,7 +32,7 @@ def install(rclone_only=False):
         print("Optional existing CLI preparation unavailable", flush=True)
     finally:
         # Never publish a completion receipt while a sibling installer survives.
-        rclone_status = rclone.wait()
+        rclone_status = rclone.wait() if rclone is not None else 1
     return existing_status or rclone_status
 
 

@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / ".github/scripts/session_cli_prepare.py"
@@ -70,6 +70,25 @@ class PreparationTests(unittest.TestCase):
                 self.assertIn("rclone fixture complete", receipt.stdout)
                 self.assertNotIn("synthetic", receipt.stdout)
                 self.assertEqual((root / "outputs").read_text(), "safe_to_activate=1\n")
+
+    def test_rclone_spawn_failure_does_not_prevent_existing_cli(self):
+        spec = importlib.util.spec_from_file_location("session_cli_prepare", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        for windows in (False, True):
+            with self.subTest(windows=windows):
+                existing = Mock()
+                existing.wait.return_value = 0
+                with patch.object(module, "WINDOWS", windows), \
+                     patch.object(module.subprocess, "Popen", side_effect=[OSError("fixture"), existing]) as launch:
+                    self.assertEqual(module.install(), 1)
+                    self.assertEqual(launch.call_count, 2)
+                    command = launch.call_args_list[1].args[0]
+                    self.assertEqual(command[0], "pwsh" if windows else "bash")
+                    existing.wait.assert_called_once_with()
+        with patch.object(module.subprocess, "Popen", side_effect=OSError("fixture")) as launch:
+            self.assertEqual(module.install(rclone_only=True), 1)
+            launch.assert_called_once()
 
     def test_unknown_installer_does_not_authorize_credentials(self):
         spec = importlib.util.spec_from_file_location("session_cli_prepare", SCRIPT)
