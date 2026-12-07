@@ -144,6 +144,35 @@ class GateTests(unittest.TestCase):
         self.assertNotIn("verifier",g.last_redeem_result)
         g.exchange.side_effect.close()
 
+    def test_real_local_gate_preserves_denied_vs_unavailable_upstream(self):
+        import urllib.error
+        g,_=fixture()
+        server=http.server.ThreadingHTTPServer(("127.0.0.1",0),gate.Handler)
+        server.gate=g
+        server.daemon_threads=True
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        try:
+            for upstream_status,expected in ((403,403),(429,403),(503,503)):
+                location,cookie=g.login(ORIGIN)
+                state=urllib.parse.parse_qs(urllib.parse.urlsplit(location).fragment)["state"][0]
+                g.exchange=mock.Mock(side_effect=urllib.error.HTTPError(
+                    gate.BROKER,upstream_status,"Private downstream details",None,None))
+                connection=http.client.HTTPConnection("127.0.0.1",server.server_port,timeout=3)
+                try:
+                    payload=json.dumps({"code":gate.random_value(),"state":state})
+                    connection.request("POST","/_session/redeem",payload,headers={
+                        "Host":HOST,"Origin":ORIGIN,"Cookie":cookie.split(";")[0],
+                        "Content-Type":"application/json"})
+                    response=connection.getresponse()
+                    self.assertEqual(response.status,expected)
+                    self.assertNotIn(b"Private downstream",response.read())
+                    self.assertEqual(g.last_redeem_result,f"broker_http_{upstream_status}")
+                finally:
+                    connection.close()
+                g.exchange.side_effect.close()
+        finally:
+            server.shutdown();server.server_close()
+
     def test_cleanup_receipt_emits_only_safe_bounded_outcome(self):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td)

@@ -279,6 +279,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(204, headers=(("Set-Cookie", cookie), ("Set-Cookie", cookie_value(STATE_COOKIE, "", 0))))
         except (ValueError, UnicodeError):
             return self.reply(403)
+        except urllib.error.HTTPError as error:
+            # The fixed RCA authority's 4xx is a denial, not a local outage.
+            # Neither the upstream error body nor any credential reaches the browser.
+            return self.reply(403 if 400 <= error.code < 500 else 503)
         except Exception:
             return self.reply(503)
 
