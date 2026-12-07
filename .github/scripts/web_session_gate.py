@@ -17,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -96,6 +97,7 @@ class Gate:
         self.deadline, self.origin, self.exchange = deadline, origin, exchange
         self.pending, self.sessions = {}, {}
         self.lock = threading.Lock()
+        self.last_redeem_result = "not_attempted"  # Non-sensitive cleanup receipt only.
 
     def prune(self):
         now = time.time()
@@ -133,32 +135,49 @@ class Gate:
     def redeem(self, origin, cookies, data):
         if (not isinstance(data, dict) or set(data) != {"code", "state"} or
                 not all(valid_random(x) for x in data.values())):
+            self.last_redeem_result = "invalid_request"
             return None
         state = data["state"]
         with self.lock:
             self.prune()
             record = self.pending.get(state)
             browser = cookies.get(STATE_COOKIE, "")
-            if not record or not hmac.compare_digest(record[1], digest(browser)):
+            if not record:
+                self.last_redeem_result = "unknown_or_expired_state"
+                return None
+            if not hmac.compare_digest(record[1], digest(browser)):
+                self.last_redeem_result = "preauth_cookie_mismatch"
                 return None
             del self.pending[state]  # Unknown/lost exchange must not be replayed.
-        result = self.exchange({"attempt_id": self.attempt, "session_url": origin,
-                                "state": state, "code": data["code"], "verifier": record[0]})
+        try:
+            result = self.exchange({"attempt_id": self.attempt, "session_url": origin,
+                                    "state": state, "code": data["code"], "verifier": record[0]})
+        except urllib.error.HTTPError as error:
+            code = error.code
+            self.last_redeem_result = f"broker_http_{code}" if 400 <= code <= 599 else "broker_unavailable"
+            raise
+        except Exception:
+            self.last_redeem_result = "broker_unavailable"
+            raise
         if (not isinstance(result, dict) or result.get("allowed") is not True or
                 result.get("attempt_id") != self.attempt or result.get("session_url") != origin or
                 result.get("github_run_id") != self.run_id or result.get("github_run_attempt") != self.run_attempt or
                 type(result.get("expires_at")) is not int):
+            self.last_redeem_result = "broker_denied_or_mismatched"
             return None
         deadline = min(self.deadline, result["expires_at"] / 1000)
         if deadline <= time.time():
+            self.last_redeem_result = "deadline_expired"
             return None
         token = random_value()
         with self.lock:
             self.prune()
             if len(self.sessions) >= MAX_PENDING:
+                self.last_redeem_result = "capacity"
                 return None
             self.deadline = min(self.deadline, deadline)
             self.sessions[digest(token)] = deadline
+            self.last_redeem_result = "success"
         return cookie_value(ACCESS_COOKIE, token, deadline - time.time())
 
     def allowed(self, cookies):
@@ -174,7 +193,7 @@ const status=document.getElementById("status");
 if(!/^[A-Za-z0-9_-]{{43}}$/.test(q.get("code")||"")||!/^[A-Za-z0-9_-]{{43}}$/.test(q.get("state")||"")){{
  status.textContent="Invalid authorization. Open the original session link again.";
 }}else fetch("/_session/redeem",{{method:"POST",redirect:"manual",headers:{{"Content-Type":"application/json"}},body:JSON.stringify({{code:q.get("code"),state:q.get("state")}})}}).then(r=>{{
- if(r.status===204)location.replace("/");else status.textContent="Authorization denied. Open the original session link again.";
+ if(r.status===204)location.replace("/");else status.textContent="Authorization denied (HTTP "+r.status+"). Open the original session link again.";
 }}).catch(()=>status.textContent="Authorization unavailable. Open the original session link again.");
 </script>"""
 
@@ -460,6 +479,7 @@ def serve(root, attempt, run_id, run_attempt, deadline):
                 process.wait(timeout=3)
         server.shutdown()
         server.server_close()
+        print("Web Session redeem outcome: " + gate.last_redeem_result, flush=True)
 
 
 def start(root):
@@ -596,6 +616,25 @@ def stop(root):
         for fd, _ in remaining:
             os.close(fd)
     marker.unlink(missing_ok=True)
+    report_redeem_result(root)
+
+
+def report_redeem_result(root):
+    # Only a fixed-form outcome is allowed into GitHub Run logs. Do not
+    # propagate user-controlled paths, headers, tokens or raw service logs.
+    try:
+        with (root / "service.log").open("rb") as output:
+            output.seek(0, 2)
+            output.seek(max(0, output.tell() - 4096))
+            lines = output.read(4096).splitlines()
+    except OSError:
+        return
+    pattern = re.compile(rb"Web Session redeem outcome: (?:not_attempted|invalid_request|unknown_or_expired_state|preauth_cookie_mismatch|broker_http_[45][0-9]{2}|broker_unavailable|broker_denied_or_mismatched|deadline_expired|capacity|success)")
+    for line in reversed(lines):
+        if pattern.fullmatch(line):
+            print(line.decode("ascii"), flush=True)
+            break
+
 
 
 def main():

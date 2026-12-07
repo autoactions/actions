@@ -7,6 +7,8 @@ import signal
 import sys
 from types import SimpleNamespace
 from pathlib import Path
+import contextlib
+import io
 import socket
 import subprocess
 import tempfile
@@ -41,12 +43,15 @@ class GateTests(unittest.TestCase):
         auth,_=gate.read_cookies(cookie.split(";")[0])
         body=dict(code=gate.random_value(),state=start["state"][0])
         self.assertIsNone(g.redeem(ORIGIN,{gate.STATE_COOKIE:gate.random_value()},body))
+        self.assertEqual(g.last_redeem_result,"preauth_cookie_mismatch")
         self.assertEqual(calls,[])
         access=g.redeem(ORIGIN,auth,body)
         self.assertIsNotNone(access)
+        self.assertEqual(g.last_redeem_result,"success")
         self.assertEqual(gate.digest(calls[0]["verifier"]),start["challenge"][0])
         self.assertNotIn("verifier",start)
         self.assertIsNone(g.redeem(ORIGIN,auth,body))
+        self.assertEqual(g.last_redeem_result,"unknown_or_expired_state")
         self.assertEqual(len(calls),1)
         cookies,forwarded=gate.read_cookies(access.split(";")[0]+"; application=keep")
         self.assertTrue(g.allowed(cookies))
@@ -125,6 +130,37 @@ class GateTests(unittest.TestCase):
             finally:
                 p.terminate();p.wait(timeout=3)
 
+    def test_broker_http_failure_is_classified_without_request_values(self):
+        import urllib.error
+        g,_=fixture()
+        location,cookie=g.login(ORIGIN)
+        q=urllib.parse.parse_qs(urllib.parse.urlsplit(location).fragment)
+        auth,_=gate.read_cookies(cookie.split(";")[0])
+        g.exchange=mock.Mock(side_effect=urllib.error.HTTPError(gate.BROKER,403,"Denied",None,None))
+        with self.assertRaises(urllib.error.HTTPError):
+            g.redeem(ORIGIN,auth,dict(code=gate.random_value(),state=q["state"][0]))
+        self.assertEqual(g.last_redeem_result,"broker_http_403")
+        self.assertIn('Authorization denied (HTTP "+r.status+")',gate.CALLBACK)
+        self.assertNotIn("verifier",g.last_redeem_result)
+        g.exchange.side_effect.close()
+
+    def test_cleanup_receipt_emits_only_safe_bounded_outcome(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            (root/"service.log").write_bytes(
+                b"SECRET_TOKEN=never-print-me\n"
+                b"Web Session redeem outcome: broker_http_403\n"
+                b"Cookie: private-cookie\n")
+            output=io.StringIO()
+            with contextlib.redirect_stdout(output):
+                gate.report_redeem_result(root)
+            self.assertEqual(output.getvalue(),"Web Session redeem outcome: broker_http_403\n")
+            (root/"service.log").write_text("Web Session redeem outcome: user_data_123\n")
+            output=io.StringIO()
+            with contextlib.redirect_stdout(output):
+                gate.report_redeem_result(root)
+            self.assertEqual(output.getvalue(),"")
+
     def test_wrong_origin_and_duplicate_cookie(self):
         g,_=fixture()
         self.assertEqual(g.target(HOST),ORIGIN)
@@ -139,6 +175,7 @@ class GateTests(unittest.TestCase):
         data=dict(code=gate.random_value(),state=q["state"][0])
         g.exchange=mock.Mock(side_effect=TimeoutError)
         with self.assertRaises(TimeoutError):g.redeem(ORIGIN,auth,data)
+        self.assertEqual(g.last_redeem_result,"broker_unavailable")
         self.assertIsNone(g.redeem(ORIGIN,auth,data))
         self.assertEqual(g.exchange.call_count,1)
 
