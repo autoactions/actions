@@ -62,7 +62,6 @@ jobs:
         shell: bash
         env:
           SESSION_SERVICE: chrome
-          OWNER_EMAIL: ${{ vars.OWNER_EMAIL }}
         run: bash .github/scripts/prepare-chrome-startup.sh launch
       - name: Start loopback-only chrome service
         shell: bash
@@ -73,21 +72,25 @@ jobs:
         shell: bash
         env:
           SESSION_SERVICE: chrome
-          OWNER_EMAIL: ${{ vars.OWNER_EMAIL }}
         run: |
           bash .github/scripts/prepare-chrome-startup.sh wait tunnel
           bash .github/scripts/start-tunnel.sh
       - name: Signed Ready after local service health check
-        run: python3 .github/scripts/session_action.py ready
+        run: |
+          python3 .github/scripts/web_session_gate.py check
+          python3 .github/scripts/session_action.py ready
       - name: Hold until Runner-local lifetime or GitHub cancellation
         run: python3 .github/scripts/session_action.py hold
       - name: Stop service and Cloudflare Tunnel
         if: always()
         shell: bash
         run: |
-          python3 -c 'import sys; sys.path.insert(0, ".github/scripts"); from session_tunnel import stop_tunnel; stop_tunnel()' || true
+          cleanup_error=0
+          python3 .github/scripts/web_session_gate.py stop || cleanup_error=1
+          python3 -c 'import sys; sys.path.insert(0, ".github/scripts"); from session_tunnel import stop_tunnel; stop_tunnel()' || cleanup_error=1
           if test -s "$RUNNER_TEMP/session-service.pid"; then
             kill "$(cat "$RUNNER_TEMP/session-service.pid")" 2>/dev/null || true
           fi
           docker rm --force session-chrome session-openlist >/dev/null 2>&1 || true
           rm -f "$RUNNER_TEMP/session-tunnel-url" "$RUNNER_TEMP/session-tunnel.log" "$RUNNER_TEMP/cloudflared"
+          exit "$cleanup_error"

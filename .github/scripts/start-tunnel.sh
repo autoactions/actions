@@ -4,8 +4,7 @@ set -euo pipefail
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 service="${SESSION_SERVICE:-}"
 case "$service" in
-  chrome) port=3000 ;;
-  code-server) port=8081 ;;
+  chrome|code-server) port=8081 ;;
   openlist) port=5244 ;;
   ubuntu-browser)
     port="${SESSION_BROWSER_GUI_PORT:-}"
@@ -15,10 +14,11 @@ case "$service" in
   *) echo 'Unknown tunnel service' >&2; exit 1 ;;
 esac
 
-# Chrome and Ubuntu browser retain OTP. Code-server uses its local Clerk gate.
+# Code-server and independent Chrome use the same local Clerk gate.
+# Ubuntu on-demand browser retains its separately owned OTP ingress.
 # OpenList handles its own native login and guest permissions.
 email_gate=false
-if [[ "$service" == chrome || "$service" == ubuntu-browser ]]; then email_gate=true; fi
+if [[ "$service" == ubuntu-browser ]]; then email_gate=true; fi
 allowed_mail=''
 if [[ "$email_gate" == true ]]; then
   allowed_mail="${OWNER_EMAIL:-}"
@@ -69,7 +69,7 @@ fi
 # Ubuntu GUI is additionally bounded by the existing RCA opening deadline and
 # managed process group; its private RUNNER_TEMP is not the Job's RUNNER_TEMP.
 rm -f -- "$RUNNER_TEMP/session-tunnel-url" "$RUNNER_TEMP/session-tunnel-url.tmp"
-if [[ "$service" == code-server ]]; then
+if [[ "$service" == code-server || "$service" == chrome ]]; then
   python3 "$script_dir/web_session_gate.py" start
 fi
 tunnel_started=$SECONDS
@@ -113,7 +113,7 @@ wait_ready() {
           url="$candidate"
           return 0
         fi
-      elif [[ "$service" == code-server ]]; then
+      elif [[ "$service" == code-server || "$service" == chrome ]]; then
         # The actual allocated locator binds the otherwise closed local gate.
         python3 "$script_dir/web_session_gate.py" origin "$candidate" || return 1
         headers="$RUNNER_TEMP/session-tunnel-headers"
@@ -210,7 +210,7 @@ fi
 printf '%s\n' "$url" >"$RUNNER_TEMP/session-tunnel-url"
 if [[ "$service" == openlist ]]; then
   printf '### %s Session\n\nTunnel: %s\n\nOpenList handles user login and guest permissions; this public URL has no Cloudflare email gate. The tunnel expires with the GitHub Job.\n' "$service" "$url" >> "$GITHUB_STEP_SUMMARY"
-elif [[ "$service" == code-server ]]; then
+elif [[ "$service" == code-server || "$service" == chrome ]]; then
   printf '### %s Session\n\nTunnel: %s\n\nOwner access uses Clerk through the local Session gate. The tunnel expires with the GitHub Job.\n' "$service" "$url" >> "$GITHUB_STEP_SUMMARY"
 else
   printf '### %s Session\n\nTunnel: %s\n\nThe email one-time PIN is the only access gate. The tunnel expires with the GitHub Job.\n' "$service" "$url" >> "$GITHUB_STEP_SUMMARY"

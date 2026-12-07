@@ -29,6 +29,7 @@ STATE_COOKIE = "__Host-session-state"
 ACCESS_COOKIE = "__Host-session-access"
 MAX_PENDING = 16
 AUTH_PORT, GATE_PORT = 8082, 8081
+BACKENDS = {"code-server": 8080, "chrome": 3000}
 
 
 def random_value():
@@ -403,11 +404,18 @@ def probe_local(port, host):
         connection.close()
 
 
+def backend_port(root):
+    service = (root / "service").read_text(encoding="ascii").strip()
+    if service not in BACKENDS:
+        raise ValueError("unknown gate service")
+    return BACKENDS[service]
+
 def check_local(root):
     origin = stored_origin(root)
     if not origin or not (root / "ready").is_file() or probe_local(GATE_PORT, origin[8:]) != (302, "/_session/login"):
         raise ValueError("gate not ready")
-    if probe_local(8080, "127.0.0.1:8080")[0] != 200:
+    port = backend_port(root)
+    if probe_local(port, f"127.0.0.1:{port}")[0] != 200:
         raise ValueError("upstream not ready")
     return origin
 
@@ -451,7 +459,7 @@ def serve(root, attempt, run_id, run_attempt, deadline):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        (root / "nginx.conf").write_text(proxy_config(), encoding="ascii")
+        (root / "nginx.conf").write_text(proxy_config(backend_port=backend_port(root)), encoding="ascii")
         command = ["/usr/sbin/nginx", "-p", str(root) + "/", "-c", "nginx.conf"]
         subprocess.run(command + ["-t"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
         process = subprocess.Popen(command + ["-g", "daemon off;"],
@@ -488,11 +496,15 @@ def serve(root, attempt, run_id, run_attempt, deadline):
 
 def start(root):
     from session_action import recorded_start, session_duration_minutes
+    service = os.environ.get("SESSION_SERVICE", "")
+    if service not in BACKENDS:
+        raise ValueError("unknown gate service")
     deadline = recorded_start() + session_duration_minutes() * 60
     identity = [os.environ["ATTEMPT_ID"], os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]]
     if not ATTEMPT.fullmatch(identity[0]) or not all(v.isdecimal() and int(v)>0 for v in identity[1:]):
         raise ValueError("invalid gate identity")
     root.mkdir(mode=0o700)
+    (root / "service").write_text(service, encoding="ascii")
     env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(root), "LANG": "C.UTF-8"}
     with (root / "service.log").open("wb") as log:
         child = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "serve", str(root),

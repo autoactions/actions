@@ -165,7 +165,7 @@ class SessionWorkflowInvariants(unittest.TestCase):
                         else:
                             self.assertNotIn("${{ secrets.", text[join:ready])
                     self.assertIn("start-tunnel.sh", text[join:ready])
-                    if name in ("openlist", "code-server"):
+                    if name in ("openlist", "code-server", "chrome"):
                         self.assertNotIn("vars.OWNER_EMAIL", text[join:ready])
                     else:
                         self.assertIn("vars.OWNER_EMAIL", text[join:ready])
@@ -251,7 +251,7 @@ class SessionWorkflowInvariants(unittest.TestCase):
         self.assertIn('tunnel --no-autoupdate --url "http://127.0.0.1:$port" >', tunnel)
 
         self.assertIn('if [[ "$email_gate" == true ]]', tunnel)
-        self.assertIn('code-server) port=8081', tunnel)
+        self.assertIn('chrome|code-server) port=8081', tunnel)
         self.assertIn('web_session_gate.py', tunnel)
         self.assertIn('/_session/login', tunnel)
         self.assertIn('if [[ "$service" == openlist ]]', tunnel)
@@ -261,7 +261,7 @@ class SessionWorkflowInvariants(unittest.TestCase):
         self.assertIn("email one-time PIN is the only access gate", tunnel)
         self.assertIn("OpenList handles user login and guest permissions", tunnel)
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
-        self.assertIn("OWNER_EMAIL: ci@example.com", ci)
+        self.assertIn("SESSION_SERVICE: ${{ matrix.service }}", ci)
         self.assertNotIn("vars.OWNER_EMAIL", ci)
         self.assertNotIn("Complete the email one-time PIN gate", tunnel)
         self.assertNotIn('secrets.SESSION_SERVICE_PASSWORD', tunnel)

@@ -465,7 +465,7 @@ class SessionProtocolTests(unittest.TestCase):
 
     def test_signed_ready_freezes_physical_runner_duration_for_authorized_sessions(self):
         with tempfile.TemporaryDirectory() as path:
-            for workflow in ("ubuntu", "windows", "code-server"):
+            for workflow in ("ubuntu", "windows", "code-server", "chrome"):
                 env = self.settings()
                 env.update({"RUNNER_TEMP": path, "GITHUB_REPOSITORY": "autoactions/github-actions",
                             "GITHUB_WORKFLOW": workflow, "DURATION_MINUTES": "7"})

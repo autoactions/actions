@@ -61,7 +61,7 @@ jobs:
           "$binary" --version | grep -Fq '2026.10.3'
           "$binary" tunnel --help 2>&1 | grep -F -- '--allowed-mail'
           # Fail closed when no explicit email recipient is configured.
-          if SESSION_SERVICE=chrome OWNER_EMAIL='' bash .github/scripts/start-tunnel.sh; then
+          if SESSION_SERVICE=ubuntu-browser SESSION_BROWSER_GUI_PORT=12345 OWNER_EMAIL='' bash .github/scripts/start-tunnel.sh; then
             echo 'Tunnel started without an allowed recipient' >&2
             exit 1
           fi
@@ -105,7 +105,6 @@ jobs:
         shell: bash
         env:
           SESSION_SERVICE: chrome
-          OWNER_EMAIL: ci@example.com
         run: bash .github/scripts/prepare-chrome-startup.sh launch
       - name: Await preloaded Chrome image
         if: ${{ matrix.service == 'chrome' }}
@@ -119,7 +118,6 @@ jobs:
         shell: bash
         env:
           SESSION_SERVICE: chrome
-          OWNER_EMAIL: ci@example.com
         run: |
           bash .github/scripts/prepare-chrome-startup.sh wait tunnel
           bash .github/scripts/start-tunnel.sh prepare
@@ -157,12 +155,13 @@ jobs:
           # Verify no native login page/auth challenge survives.
           ! curl --silent --max-time 5 -D - -o /dev/null "http://127.0.0.1:$PORT/" | grep -Eiq '^www-authenticate:'
 
-      - name: Verify code-server local Clerk gate fails closed
-        if: ${{ matrix.service == 'code-server' }}
+      - name: Verify protected service local Clerk gate fails closed
+        if: ${{ matrix.service == 'code-server' || matrix.service == 'chrome' }}
         shell: bash
         env:
           ATTEMPT_ID: 11111111-1111-4111-8111-111111111111
           DURATION_MINUTES: "5"
+          SESSION_SERVICE: ${{ matrix.service }}
         run: |
           set -euo pipefail
           date +%s > "$RUNNER_TEMP/session-action-start"
@@ -275,13 +274,16 @@ jobs:
           done
           echo 'Synthetic origin did not start' >&2
           exit 1
-      - name: Launch email-OTP protected Quick Tunnel
+      - name: Launch Clerk-gated Quick Tunnel with synthetic origin
         if: matrix.mode == 'protected'
         shell: bash
         env:
           SESSION_SERVICE: chrome
-          OWNER_EMAIL: ci@example.com
-        run: bash .github/scripts/start-tunnel.sh
+          ATTEMPT_ID: 11111111-1111-4111-8111-111111111111
+          DURATION_MINUTES: "5"
+        run: |
+          date +%s > "$RUNNER_TEMP/session-action-start"
+          bash .github/scripts/start-tunnel.sh
       - name: Assert unauthenticated HTTPS cannot reach synthetic origin
         if: matrix.mode == 'protected'
         shell: bash
@@ -297,21 +299,21 @@ jobs:
           status="$(curl --silent --show-error --max-time 15 --output "$RUNNER_TEMP/tunnel-anonymous-body" \
             --dump-header "$RUNNER_TEMP/tunnel-anonymous-headers" --write-out '%{http_code}' "$url/")"
           test "$status" = 302
-          grep -Eqi '^location: https://login\.trycloudflare\.com/authorize\?' "$RUNNER_TEMP/tunnel-anonymous-headers"
+          grep -Eqi '^location: /_session/login' "$RUNNER_TEMP/tunnel-anonymous-headers"
           if grep -Fq "$marker" "$RUNNER_TEMP/tunnel-anonymous-body"; then
             echo 'Protected Quick Tunnel exposed the private test origin anonymously' >&2
             exit 1
           fi
-          # An unauthenticated unsafe method must be rejected by cloudflared,
+          # An unauthenticated unsafe method must be rejected by the local Gate,
           # not forwarded to the synthetic HTTP origin.
-          post_status="$(curl --silent --show-error --max-time 15 --request POST \
+          post_status="$(curl --silent --show-error --max-time 15 --request POST -H "Origin: $url" \
             --output "$RUNNER_TEMP/tunnel-anonymous-body" --write-out '%{http_code}' "$url/")"
           test "$post_status" = 401
           if grep -Fq "$marker" "$RUNNER_TEMP/tunnel-anonymous-body"; then
             echo 'Protected Quick Tunnel exposed the origin on POST' >&2
             exit 1
           fi
-          echo 'Anonymous GET redirected to OTP and POST denied'
+          echo 'Anonymous GET redirected to Clerk and POST denied'
       - name: Verify public OpenList Quick Tunnel uses native auth only
         if: matrix.mode == 'public'
         shell: bash
@@ -339,6 +341,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          python3 .github/scripts/web_session_gate.py stop
           python3 -c 'import sys; sys.path.insert(0, ".github/scripts"); from session_tunnel import stop_tunnel, tunnel_stopped; stop_tunnel(); sys.exit(0 if tunnel_stopped() else 1)'
           if test -s "$RUNNER_TEMP/tunnel-fixture.pid"; then
             kill "$(cat "$RUNNER_TEMP/tunnel-fixture.pid")" 2>/dev/null || true

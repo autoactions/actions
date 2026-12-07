@@ -89,6 +89,7 @@ class GateTests(unittest.TestCase):
             root=Path(td)/"web-session-gate"
             root.mkdir()
             (root/"origin").write_text(ORIGIN)
+            (root/"service").write_text("code-server")
             (root/"ready").touch()
             (root.parent/"session-tunnel-url").write_text(ORIGIN)
             tunnel=mock.Mock(return_value=123)
@@ -300,6 +301,7 @@ class ProxyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td, socket.socket() as port1, socket.socket() as port2:
             root=Path(td)/"gate"
             root.mkdir()
+            (root/"service").write_text("code-server")
             port1.bind(("127.0.0.1",0));port2.bind(("127.0.0.1",0))
             gate_port,auth_port=port1.getsockname()[1],port2.getsockname()[1]
             port1.close();port2.close()
@@ -310,7 +312,8 @@ sys.path.insert(0,sys.argv[1])
 import web_session_gate as g
 root=Path(sys.argv[2])
 g.GATE_PORT,g.AUTH_PORT,backend=map(int,sys.argv[3:6])
-g.proxy_config=functools.partial(g.proxy_config,g.GATE_PORT,g.AUTH_PORT,backend)
+g.backend_port=lambda root: backend
+g.proxy_config=functools.partial(g.proxy_config,g.GATE_PORT,g.AUTH_PORT)
 attempt,origin=sys.argv[6:8]
 deadline=int(g.time.time())+300
 def exchange(p):
@@ -361,3 +364,17 @@ g.serve(root,attempt,42,1,deadline)
                 except ProcessLookupError:pass
                 p.wait(timeout=3)
                 backend.shutdown();backend.server_close()
+
+class ServicePortTests(unittest.TestCase):
+    def test_only_reviewed_service_backends_are_forwarded(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            for service,port in (("code-server",8080),("chrome",3000)):
+                (root/"service").write_text(service)
+                self.assertEqual(gate.backend_port(root),port)
+                self.assertIn(f"proxy_pass http://127.0.0.1:{port};",
+                              gate.proxy_config(backend_port=gate.backend_port(root)))
+            for invalid in ("openlist","ubuntu-browser","../3000",""):
+                (root/"service").write_text(invalid)
+                with self.assertRaisesRegex(ValueError,"unknown gate service"):
+                    gate.backend_port(root)
