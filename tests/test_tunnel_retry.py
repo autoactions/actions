@@ -13,7 +13,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / ".github/scripts/start-tunnel.sh"
 
 @unittest.skipUnless(os.name == "posix", "Bash Tunnel shell tests require a POSIX Runner")
 class TunnelRetryTests(unittest.TestCase):
-    def invoke(self, outcomes, service="chrome", remaining=None, cancel=False, response="valid", real_gate=False):
+    def invoke(self, outcomes, service="chrome", remaining=None, cancel=False, response="valid", real_gate=False, late_ready=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             bin_dir = root / "bin"
@@ -87,6 +87,12 @@ case "${*: -1}" in
     printf '%s' '{"code":200,"data":{}}'
     exit 0 ;;
 esac
+if [[ "$LATE_READY" == 1 && " $* " == *" --dump-header "* && ! -f "$RUNNER_TEMP/late-probe" ]]; then
+  touch "$RUNNER_TEMP/late-probe"
+  printf 000
+  printf 'Quick Tunnel probe GET: curl_exit=6 HTTP=000 elapsed=0.02s\\n' >&2
+  exit 6
+fi
 if [[ "$SESSION_SERVICE" != openlist ]] && [[ " $* " != *" --dump-header "* ]]; then
   printf 401
   exit 0
@@ -129,7 +135,7 @@ exec /usr/bin/python3 "$@"
 """,
                 "sha256sum": "#!/bin/sh\ncat >/dev/null\n",
                 "sleep": """#!/bin/sh
-if [ "$1" -ge 15 ]; then
+if [ "${1%.*}" != "" ] && [ "${1%.*}" -ge 15 ]; then
   printf '%s\\n' "$1" >> "$RUNNER_TEMP/backoffs"
   if [ "$CANCEL" = 1 ]; then kill -TERM "$PPID"; exit 143; fi
 fi
@@ -140,15 +146,23 @@ fi
                 path = bin_dir / name
                 path.write_text(content)
                 path.chmod(0o755)
-            env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"],
+            # Advance only the test shell clock after an allocated locator has
+            # failed its first public probe; no real 135-second wait.
+            clock = root / "clock.bash"
+            clock.write_text("""if [[ "$LATE_READY" == 1 && $0 == */start-tunnel.sh ]]; then
+    set -T
+    trap 'if [[ $BASH_SUBSHELL == 0 && -f "$RUNNER_TEMP/late-probe" && ! -f "$RUNNER_TEMP/clock-advanced" ]]; then SECONDS=135; : > "$RUNNER_TEMP/clock-advanced"; fi' DEBUG
+fi
+""")
+            env = dict(os.environ, BASH_ENV=str(clock), LATE_READY=str(int(late_ready)), PATH=str(bin_dir) + os.pathsep + os.environ["PATH"],
                        RUNNER_TEMP=tmp, GITHUB_STEP_SUMMARY=str(root / "summary"),
                        SESSION_SERVICE=service, SESSION_BROWSER_GUI_PORT="12345",
                        OUTCOMES=",".join(outcomes),
                        CANCEL=str(int(cancel)), FIXTURE_RESPONSE=response, REAL_GATE=str(int(real_gate)),
                        ATTEMPT_ID="123e4567-e89b-42d3-a456-426614174000", GITHUB_RUN_ID="42",
-                       GITHUB_RUN_ATTEMPT="1", SESSION_BROWSER_PARENT_DEADLINE=str(int(time.time())+180))
+                       GITHUB_RUN_ATTEMPT="1", SESSION_BROWSER_PARENT_DEADLINE=str(int(time.time())+(remaining if service == "ubuntu-browser" and remaining is not None else 300)))
             env.pop("DURATION_MINUTES", None)
-            if remaining is not None:
+            if remaining is not None and service != "ubuntu-browser":
                 env["DURATION_MINUTES"] = "1"
                 (root / "session-action-start").write_text(str(int(time.time()) - 60 + remaining))
             # A previous launch's locator must not become Ready on a failure.
@@ -200,6 +214,33 @@ fi
                     self.assertNotIn("--grace-period", args)
                 self.assertIn("http://127.0.0.1:" + {"chrome":"8081","code-server":"8081",
                               "openlist":"5244","ubuntu-browser":"23456"}[service], args)
+
+    def test_native_curl_diagnostics_keep_response_separate(self):
+        script = SCRIPT.read_text()
+        start = script.index("probe_http() {")
+        end = script.index("wait_ready() {", start)
+        result = subprocess.run(["bash", "-c", script[start:end] +
+                                 "probe_http GET '%{http_code}' --max-time 1 file:///dev/null"],
+                                capture_output=True, text=True, check=True)
+        self.assertEqual(result.stdout, "000")
+        self.assertRegex(result.stderr, r"Quick Tunnel probe GET: curl_exit=0 HTTP=000 elapsed=[0-9.]+s")
+
+    def test_two_429_then_late_ready_within_extended_budget(self):
+        code, calls, delays, url, _, output, _ = self.invoke(
+            ["429", "429", "ready"], "ubuntu-browser", late_ready=True)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(calls, 3)
+        self.assertEqual(len(delays), 2)
+        self.assertEqual(url, "https://fixture.trycloudflare.com\n")
+        self.assertIn("curl_exit=6", output)
+
+    def test_ubuntu_parent_budget_prevents_retry(self):
+        code, calls, delays, url, _, output, pid = self.invoke(
+            ["429"], "ubuntu-browser", remaining=8)
+        self.assertNotEqual(code, 0, output)
+        self.assertEqual(calls, 1)
+        self.assertFalse(delays or url or pid)
+        self.assertIn("insufficient startup budget", output)
 
     def test_repeated_429_is_bounded_and_cleans_pid(self):
         code, calls, delays, url, _, output, pid = self.invoke(["429"] * 3)

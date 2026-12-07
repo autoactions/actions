@@ -37,13 +37,17 @@ fi
 
 log="$RUNNER_TEMP/session-tunnel.log"
 # One budget for allocation, backoff and HTTPS readiness, not one per attempt.
-deadline=$((SECONDS + 120))
-if [[ "$service" != ubuntu-browser ]] && { [[ -n "${DURATION_MINUTES:-}" ]] || [[ -e "$RUNNER_TEMP/session-action-start" ]]; }; then
+deadline=$((SECONDS + 180))
+if [[ "$service" == ubuntu-browser ]]; then
+  remaining=$((SESSION_BROWSER_PARENT_DEADLINE - $(date +%s)))
+elif [[ -n "${DURATION_MINUTES:-}" ]] || [[ -e "$RUNNER_TEMP/session-action-start" ]]; then
   # Reuse the actual Job's start and validated duration. CI fixtures have neither.
   remaining="$(PYTHONPATH="$script_dir" python3 -c 'import time; from session_action import recorded_start, session_duration_minutes; print(recorded_start() + 60 * session_duration_minutes() - int(time.time()))')"
-  if (( remaining < 120 )); then
-    deadline=$((SECONDS + remaining))
-  fi
+else
+  remaining=180
+fi
+if (( remaining < 180 )); then
+  deadline=$((SECONDS + remaining))
 fi
 # Ubuntu GUI is additionally bounded by the existing RCA opening deadline and
 # managed process group; its private RUNNER_TEMP is not the Job's RUNNER_TEMP.
@@ -81,6 +85,12 @@ elif [[ "$service" == code-server || "$service" == chrome ]]; then
   python3 "$script_dir/web_session_gate.py" start
 fi
 tunnel_started=$SECONDS
+probe_http() {
+  local stage=$1 output=$2
+  shift 2
+  # Keep response data on stdout; emit only safe numeric diagnostics on stderr.
+  curl --silent --write-out "${output}%{stderr}Quick Tunnel probe $stage: curl_exit=%{exitcode} HTTP=%{http_code} elapsed=%{time_total}s\n" "$@"
+}
 wait_ready() {
   while (( SECONDS < deadline )); do
     if [[ "$service" == ubuntu-browser ]] && ! kill -0 "$gate_pid" 2>/dev/null; then return 1; fi
@@ -116,7 +126,7 @@ wait_ready() {
       if [[ "$service" == openlist ]]; then
         # A public Tunnel is Ready only when the actual OpenList public API is
         # reachable anonymously. An authentication redirect or generic HTTP 200 cannot pass.
-        if curl --fail --silent --show-error --max-time "$probe_timeout" "$candidate/api/public/settings" 2>/dev/null |
+        if probe_http public '' --fail --max-time "$probe_timeout" "$candidate/api/public/settings" |
           python3 -c 'import json,sys; r=json.load(sys.stdin); sys.exit(0 if isinstance(r,dict) and r.get("code")==200 and isinstance(r.get("data"),dict) else 1)' 2>/dev/null &&
           (( SECONDS < deadline )) && kill -0 "$pid" 2>/dev/null; then
           url="$candidate"
@@ -127,18 +137,21 @@ wait_ready() {
         python3 "$script_dir/web_session_gate.py" origin "$candidate" || return 1
         headers="$RUNNER_TEMP/session-tunnel-headers"
         : >"$headers" || return 1
-        status="$(curl --silent --show-error --max-time "$probe_timeout" --dump-header "$headers" --output /dev/null --write-out '%{http_code}' "$candidate/" 2>/dev/null || true)"
+        get_rc=0
+        status="$(probe_http GET '%{http_code}' --max-time "$probe_timeout" --dump-header "$headers" --output /dev/null "$candidate/")" || get_rc=$?
         location="$(awk 'tolower($1) == "location:" { gsub(/\r/, "", $2); print $2 }' "$headers" 2>/dev/null | tail -n 1 || true)"
-        if [[ "$status" == 302 && "$location" == /_session/login ]]; then
+        if (( get_rc == 0 )) && [[ "$status" == 302 && "$location" == /_session/login ]]; then
           probe_timeout=$((deadline - SECONDS))
           (( probe_timeout > 0 )) || break
           (( probe_timeout <= 2 )) || probe_timeout=2
-          post="$(curl --silent --max-time "$probe_timeout" --request POST -H "Origin: $candidate" --output /dev/null --write-out '%{http_code}' "$candidate/" || true)"
+          post_rc=0
+          post="$(probe_http POST '%{http_code}' --max-time "$probe_timeout" --request POST -H "Origin: $candidate" --output /dev/null "$candidate/")" || post_rc=$?
           probe_timeout=$((deadline - SECONDS))
           (( probe_timeout > 0 )) || break
           (( probe_timeout <= 2 )) || probe_timeout=2
-          ws="$(curl --silent --max-time "$probe_timeout" --http1.1 -H "Origin: $candidate" -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' --output /dev/null --write-out '%{http_code}' "$candidate/" || true)"
-          if [[ "$post" == 401 && "$ws" == 401 ]] && (( SECONDS < deadline )) && kill -0 "$pid" 2>/dev/null; then
+          ws_rc=0
+          ws="$(probe_http WS '%{http_code}' --max-time "$probe_timeout" --http1.1 -H "Origin: $candidate" -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' --output /dev/null "$candidate/")" || ws_rc=$?
+          if [[ "$post" == 401 && "$ws" == 401 ]] && (( post_rc == 0 && ws_rc == 0 && SECONDS < deadline )) && kill -0 "$pid" 2>/dev/null; then
             url="$candidate"
             return 0
           fi
