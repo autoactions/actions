@@ -37,8 +37,13 @@ class SessionTunnelTests(unittest.TestCase):
 
     def test_stop_tunnel_rejects_unrelated_process(self):
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {"RUNNER_TEMP": root}):
-            proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+            proc = subprocess.Popen([sys.executable, "-c",
+                "import time; print('ready',flush=True); time.sleep(60)"],
+                stdout=subprocess.PIPE, text=True)
             try:
+                # Popen completion is not Python application readiness; do not
+                # race /proc/<pid>/cmdline with process initialization.
+                self.assertEqual(proc.stdout.readline().strip(), "ready")
                 (Path(root) / "session-tunnel.pid").write_text(str(proc.pid))
                 with self.assertRaisesRegex(ValueError, "identity changed"):
                     tunnel.stop_tunnel()
@@ -46,3 +51,4 @@ class SessionTunnelTests(unittest.TestCase):
             finally:
                 proc.terminate()
                 proc.wait(timeout=3)
+                proc.stdout.close()
