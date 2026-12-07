@@ -109,6 +109,7 @@ class GateTests(unittest.TestCase):
                 (root.parent/"session-tunnel-url").write_text("https://other.trycloudflare.com")
                 with self.assertRaisesRegex(ValueError,"tunnel"):gate.check(root)
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux /proc and pidfd ownership test")
     def test_cleanup_does_not_signal_unowned_process(self):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td)
