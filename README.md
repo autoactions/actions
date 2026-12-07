@@ -109,10 +109,12 @@ A matching executable can be reused without a download; activation and
 terminal exposure require the pinned executable digest. Preparation overlaps other
 startup work within the existing budgets; failure does not prevent Ready.
 Only the four post-Claim activation/execution steps reference repository
-Secret `RCLONE_CONFIG` (raw multiline content). The Owner must provision it
-in the actual executor with the exact existing `DOWNLOAD_RCLONE_CONFIG`
-value before synchronization; retain the old Environment Secret until the new
-Download path passes its controlled E2E. Interactive shells receive only a
+Secret `RCLONE_CONFIG` (raw multiline content). The Owner provisions a valid
+rclone config in the actual executor, retaining the configured Download remote
+name and destination compatibility. Exact equality with the former
+`DOWNLOAD_RCLONE_CONFIG` secret is not required. The old Environment Secret is
+no longer consumed by current workflows and may be retired after successful
+Download E2E and Owner approval. Interactive shells receive only a
 private config-file path; Session cleanup removes the private config directory,
 including temporary files and token-refresh backups.
 Download retains its isolated uploader-only mount and remote/path controls.
