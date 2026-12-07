@@ -1,0 +1,509 @@
+"""Loopback-only web Session authentication. Nginx owns HTTP/WS transport."""
+import base64
+import hashlib
+import hmac
+import http.client
+import http.server
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import select
+import signal
+import ssl
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
+
+BROKER = "https://rca.lirtual.dpdns.org/web-session"
+ORIGIN = re.compile(r"https://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com")
+ATTEMPT = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+RANDOM = re.compile(r"[A-Za-z0-9_-]{43}")
+STATE_COOKIE = "__Host-session-state"
+ACCESS_COOKIE = "__Host-session-access"
+MAX_PENDING = 16
+AUTH_PORT, GATE_PORT = 8082, 8081
+
+
+def random_value():
+    return secrets.token_urlsafe(32)
+
+
+def digest(value):
+    return base64.urlsafe_b64encode(hashlib.sha256(value.encode("ascii")).digest()).decode().rstrip("=")
+
+
+def valid_random(value):
+    return isinstance(value, str) and RANDOM.fullmatch(value) is not None
+
+
+def cookie_value(name, value, seconds):
+    return f"{name}={value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={max(0, int(seconds))}"
+
+
+def read_cookies(raw):
+    """Preserve non-gate cookies; reject ambiguous duplicated gate cookies."""
+    if len(raw) > 8192 or "\r" in raw or "\n" in raw:
+        raise ValueError("invalid cookies")
+    auth, upstream = {}, []
+    for part in raw.split(";"):
+        part = part.strip()
+        if not part:
+            continue
+        key, sep, value = part.partition("=")
+        if not sep:
+            raise ValueError("invalid cookie")
+        if key in (STATE_COOKIE, ACCESS_COOKIE):
+            if key in auth or not valid_random(value):
+                raise ValueError("invalid gate cookie")
+            auth[key] = value
+        else:
+            upstream.append(part)
+    return auth, "; ".join(upstream)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def redeem_online(payload):
+    # Explicit verified HTTPS to fixed authority. Never inherit Job credentials,
+    # proxies, browser Clerk tokens, or follow redirects.
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), NoRedirect(),
+        urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+    req = urllib.request.Request(BROKER + "/redeem", method="POST",
+                                 data=json.dumps(payload).encode("ascii"),
+                                 headers={"Content-Type": "application/json"})
+    with opener.open(req, timeout=15) as response:
+        raw = response.read(4097)
+        if response.status != 200 or len(raw) > 4096:
+            raise ValueError("invalid authority response")
+        return json.loads(raw)
+
+
+class Gate:
+    def __init__(self, attempt, run_id, run_attempt, deadline, origin, exchange=redeem_online):
+        if not ATTEMPT.fullmatch(attempt) or run_id <= 0 or run_attempt <= 0:
+            raise ValueError("invalid Session identity")
+        self.attempt, self.run_id, self.run_attempt = attempt, run_id, run_attempt
+        self.deadline, self.origin, self.exchange = deadline, origin, exchange
+        self.pending, self.sessions = {}, {}
+        self.lock = threading.Lock()
+
+    def prune(self):
+        now = time.time()
+        self.pending = {k: v for k, v in self.pending.items() if v[2] > now}
+        self.sessions = {k: v for k, v in self.sessions.items() if v > now}
+
+    def target(self, host):
+        origin = self.origin()
+        return origin if origin and ORIGIN.fullmatch(origin) and host == origin[8:] and time.time() < self.deadline else None
+
+    def login(self, origin):
+        state, verifier, browser = random_value(), random_value(), random_value()
+        expires = min(self.deadline, time.time() + 300)
+        with self.lock:
+            self.prune()
+            if len(self.pending) >= MAX_PENDING or expires <= time.time():
+                return None
+            self.pending[state] = (verifier, digest(browser), expires)
+        query = urllib.parse.urlencode({"attempt_id": self.attempt, "session_url": origin,
+                                        "state": state, "challenge": digest(verifier)})
+        return BROKER + "#" + query, cookie_value(STATE_COOKIE, browser, expires - time.time())
+
+    def redeem(self, origin, cookies, data):
+        if (not isinstance(data, dict) or set(data) != {"code", "state"} or
+                not all(valid_random(x) for x in data.values())):
+            return None
+        state = data["state"]
+        with self.lock:
+            self.prune()
+            record = self.pending.get(state)
+            browser = cookies.get(STATE_COOKIE, "")
+            if not record or not hmac.compare_digest(record[1], digest(browser)):
+                return None
+            del self.pending[state]  # Unknown/lost exchange must not be replayed.
+        result = self.exchange({"attempt_id": self.attempt, "session_url": origin,
+                                "state": state, "code": data["code"], "verifier": record[0]})
+        if (not isinstance(result, dict) or result.get("allowed") is not True or
+                result.get("attempt_id") != self.attempt or result.get("session_url") != origin or
+                result.get("github_run_id") != self.run_id or result.get("github_run_attempt") != self.run_attempt or
+                type(result.get("expires_at")) is not int):
+            return None
+        deadline = min(self.deadline, result["expires_at"] / 1000)
+        if deadline <= time.time():
+            return None
+        token = random_value()
+        with self.lock:
+            self.prune()
+            if len(self.sessions) >= MAX_PENDING:
+                return None
+            self.deadline = min(self.deadline, deadline)
+            self.sessions[digest(token)] = deadline
+        return cookie_value(ACCESS_COOKIE, token, deadline - time.time())
+
+    def allowed(self, cookies):
+        token = cookies.get(ACCESS_COOKIE)
+        with self.lock:
+            self.prune()
+            return bool(token and digest(token) in self.sessions and time.time() < self.deadline)
+
+CALLBACK = """<!doctype html><meta charset=utf-8><title>Open session</title>
+<p id="status">Opening session…</p><script nonce="{nonce}">
+const q=new URLSearchParams(location.hash.slice(1));history.replaceState(null,"","/_session/callback");
+const status=document.getElementById("status");
+if(!/^[A-Za-z0-9_-]{{43}}$/.test(q.get("code")||"")||!/^[A-Za-z0-9_-]{{43}}$/.test(q.get("state")||"")){{
+ status.textContent="Invalid authorization. Open the original session link again.";
+}}else fetch("/_session/redeem",{{method:"POST",redirect:"manual",headers:{{"Content-Type":"application/json"}},body:JSON.stringify({{code:q.get("code"),state:q.get("state")}})}}).then(r=>{{
+ if(r.status===204)location.replace("/");else status.textContent="Authorization denied. Open the original session link again.";
+}}).catch(()=>status.textContent="Authorization unavailable. Open the original session link again.");
+</script>"""
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(20)
+
+    def log_message(self, *_):
+        pass
+
+    def reply(self, status, body=b"", headers=()):
+        self.close_connection = True
+        self.send_response(status)
+        self.send_header("Connection", "close")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Length", str(len(body)))
+        for key, value in headers:
+            self.send_header(key, value)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def context(self):
+        gate = self.server.gate
+        origin = gate.target(self.headers.get("Host", ""))
+        if not origin:
+            return None
+        cookies, upstream = read_cookies(self.headers.get("Cookie", ""))
+        return gate, origin, cookies, upstream
+
+    def do_GET(self):
+        try:
+            ctx = self.context()
+            if not ctx:
+                return self.reply(403)
+            gate, origin, cookies, upstream = ctx
+            if self.path == "/_session/auth":
+                if not gate.allowed(cookies):
+                    return self.reply(401)
+                return self.reply(204, headers=(("X-Session-Upstream-Cookie", upstream),))
+            if self.path == "/_session/login":
+                if gate.allowed(cookies):
+                    return self.reply(302, headers=(("Location", "/"),))
+                result = gate.login(origin)
+                if not result:
+                    return self.reply(429)
+                url, cookie = result
+                return self.reply(302, headers=(("Location", url), ("Set-Cookie", cookie)))
+            if self.path == "/_session/callback":
+                nonce = random_value()
+                policy = f"default-src 'none'; script-src 'nonce-{nonce}'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+                return self.reply(200, CALLBACK.format(nonce=nonce).encode("utf-8"),
+                                  (("Content-Type", "text/html; charset=utf-8"), ("Content-Security-Policy", policy)))
+            return self.reply(404)
+        except (ValueError, UnicodeError):
+            return self.reply(403)
+
+    def do_POST(self):
+        try:
+            ctx = self.context()
+            if not ctx:
+                return self.reply(403)
+            gate, origin, cookies, _ = ctx
+            if (self.path != "/_session/redeem" or self.headers.get("Origin") != origin or
+                    self.headers.get("Content-Type", "").split(";")[0] != "application/json"):
+                return self.reply(403)
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 4096:
+                return self.reply(400)
+            data = json.loads(self.rfile.read(length))
+            cookie = gate.redeem(origin, cookies, data)
+            if not cookie:
+                return self.reply(403)
+            return self.reply(204, headers=(("Set-Cookie", cookie), ("Set-Cookie", cookie_value(STATE_COOKIE, "", 0))))
+        except (ValueError, UnicodeError):
+            return self.reply(403)
+        except Exception:
+            return self.reply(503)
+
+
+def proxy_config(gate_port=GATE_PORT, auth_port=AUTH_PORT, backend_port=8080):
+    # Variables are Nginx runtime values, not caller-provided configuration.
+    # Gate and upstream listen only on loopback.
+    return f"""worker_processes 1;
+pid nginx.pid;
+error_log /dev/null crit;
+events {{ worker_connections 256; }}
+http {{
+ access_log off;
+ client_body_temp_path body;
+ proxy_temp_path proxy;
+ fastcgi_temp_path fastcgi;
+ uwsgi_temp_path uwsgi;
+ scgi_temp_path scgi;
+ map $request_method $unsafe {{ default 1; GET 0; HEAD 0; }}
+ map $http_upgrade $upgraded {{ default 1; '' 0; }}
+ map $http_origin $origin_present {{ default 1; '' 0; }}
+ map "$unsafe$upgraded$origin_present" $needs_origin {{ default 1; "000" 0; }}
+ map $http_upgrade $connection_upgrade {{ default upgrade; '' close; }}
+ server {{
+  listen 127.0.0.1:{gate_port};
+  absolute_redirect off;
+  set $expected_origin "https://$http_host";
+  set $wrong_origin 0;
+  if ($http_origin != $expected_origin) {{ set $wrong_origin 1; }}
+  set $origin_check "$needs_origin$wrong_origin";
+  if ($origin_check = "11") {{ return 403; }}
+  location = /_session/auth {{
+   internal;
+   proxy_pass http://127.0.0.1:{auth_port};
+   proxy_pass_request_body off;
+   proxy_set_header Content-Length "";
+   proxy_set_header Host $http_host;
+   proxy_set_header Cookie $http_cookie;
+  }}
+  location = /_session/login {{
+   limit_except GET {{ deny all; }}
+   proxy_pass http://127.0.0.1:{auth_port};
+   proxy_set_header Host $http_host;
+  }}
+  location = /_session/callback {{
+   limit_except GET {{ deny all; }}
+   proxy_pass http://127.0.0.1:{auth_port};
+   proxy_set_header Host $http_host;
+  }}
+  location = /_session/redeem {{
+   limit_except POST {{ deny all; }}
+   client_max_body_size 4k;
+   proxy_pass http://127.0.0.1:{auth_port};
+   proxy_set_header Host $http_host;
+   proxy_read_timeout 20s;
+  }}
+  location / {{
+   auth_request /_session/auth;
+   auth_request_set $service_cookie $upstream_http_x_session_upstream_cookie;
+   error_page 401 = @unauthorized;
+   proxy_pass http://127.0.0.1:{backend_port};
+   proxy_http_version 1.1;
+   proxy_set_header Host $http_host;
+   proxy_set_header Cookie $service_cookie;
+   proxy_set_header Authorization "";
+   proxy_set_header Upgrade $http_upgrade;
+   proxy_set_header Connection $connection_upgrade;
+   proxy_set_header Forwarded "";
+   proxy_set_header X-Forwarded-Host $http_host;
+   proxy_set_header X-Forwarded-Proto https;
+   proxy_set_header X-Forwarded-Port 443;
+   proxy_set_header X-Forwarded-For $remote_addr;
+   proxy_set_header X-Real-IP $remote_addr;
+   proxy_read_timeout 3600s;
+  }}
+  location @unauthorized {{
+   add_header Cache-Control no-store always;
+   if ($upgraded = 1) {{ return 401; }}
+   if ($unsafe = 1) {{ return 401; }}
+   return 302 /_session/login;
+  }}
+ }}
+}}
+"""
+
+
+def gate_root():
+    return Path(os.environ["RUNNER_TEMP"]).resolve(strict=True) / "web-session-gate"
+
+
+def stored_origin(root):
+    try:
+        origin = (root / "origin").read_text(encoding="ascii").strip()
+        return origin if ORIGIN.fullmatch(origin) else None
+    except (OSError, UnicodeError):
+        return None
+
+
+def publish_origin(root, origin):
+    if not ORIGIN.fullmatch(origin):
+        raise ValueError("invalid tunnel locator")
+    path = root / "origin"
+    try:
+        with path.open("x", encoding="ascii") as output:
+            output.write(origin + "\n")
+    except FileExistsError:
+        if stored_origin(root) != origin:
+            raise ValueError("gate origin changed") from None
+
+
+def probe_local(port, host):
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+    try:
+        connection.request("GET", "/", headers={"Host": host})
+        response = connection.getresponse()
+        return response.status, response.getheader("Location")
+    finally:
+        connection.close()
+
+
+def serve(root, attempt, run_id, run_attempt, deadline):
+    if not time.time() < deadline <= time.time() + 300 * 60:
+        raise ValueError("invalid gate deadline")
+    gate = Gate(attempt, run_id, run_attempt, deadline, lambda: stored_origin(root))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", AUTH_PORT), Handler)
+    server.daemon_threads = True
+    server.gate = gate
+    process = None
+    stop = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    signal.signal(signal.SIGINT, lambda *_: stop.set())
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        (root / "nginx.conf").write_text(proxy_config(), encoding="ascii")
+        command = ["/usr/sbin/nginx", "-p", str(root) + "/", "-c", "nginx.conf"]
+        subprocess.run(command + ["-t"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+        process = subprocess.Popen(command + ["-g", "daemon off;"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(50):
+            if stop.is_set() or process.poll() is not None:
+                raise ValueError("proxy exited before ready")
+            try:
+                if int((root / "nginx.pid").read_text()) == process.pid and probe_local(GATE_PORT, "localhost")[0] == 403:
+                    break
+            except (OSError, ValueError, http.client.HTTPException):
+                pass
+            time.sleep(.1)
+        else:
+            raise ValueError("proxy readiness failed")
+        (root / "ready").touch(mode=0o600)
+        while time.time() < gate.deadline and not stop.wait(.25):
+            if process.poll() is not None:
+                raise ValueError("proxy exited")
+    finally:
+        # Nginx must close all upgraded sockets before local auth state exits.
+        (root / "ready").unlink(missing_ok=True)
+        if process and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=3)
+        server.shutdown()
+        server.server_close()
+
+
+def start(root):
+    from session_action import recorded_start, session_duration_minutes
+    deadline = recorded_start() + session_duration_minutes() * 60
+    identity = [os.environ["ATTEMPT_ID"], os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]]
+    if not ATTEMPT.fullmatch(identity[0]) or not all(v.isdecimal() and int(v)>0 for v in identity[1:]):
+        raise ValueError("invalid gate identity")
+    root.mkdir(mode=0o700)
+    env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(root), "LANG": "C.UTF-8"}
+    with (root / "service.log").open("wb") as log:
+        child = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "serve", str(root),
+                                  *identity, str(deadline)], env=env, stdout=log, stderr=subprocess.STDOUT,
+                                 start_new_session=True)
+    (root / "pid").write_text(str(child.pid), encoding="ascii")
+    try:
+        for _ in range(60):
+            if child.poll() is not None:
+                break
+            if (root / "ready").is_file():
+                print("Web Session gate ready; anonymous access denied", flush=True)
+                return
+            time.sleep(.1)
+        raise ValueError("web Session gate failed to start")
+    except BaseException:
+        if child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=3)
+        raise
+
+
+def stop(root):
+    marker = root / "pid"
+    if not marker.exists():
+        return
+    pid = int(marker.read_text(encoding="ascii"))
+    if pid <= 1:
+        raise ValueError("invalid gate process")
+    try:
+        fd = os.pidfd_open(pid)
+    except ProcessLookupError:
+        marker.unlink(missing_ok=True)
+        return
+    try:
+        poll = select.poll()
+        poll.register(fd, select.POLLIN)
+        if poll.poll(0):
+            marker.unlink(missing_ok=True)
+            (root / "origin").unlink(missing_ok=True)
+            return
+        argv = (Path("/proc") / str(pid) / "cmdline").read_bytes().split(b"\0")
+        expected = [os.fsencode(Path(__file__).resolve()), b"serve", os.fsencode(root)]
+        if argv[1:4] != expected:
+            raise ValueError("gate ownership unconfirmed")
+        signal.pidfd_send_signal(fd, signal.SIGTERM)
+        if not poll.poll(9000):
+            raise ValueError("gate termination unconfirmed")
+    except ProcessLookupError:
+        pass
+    finally:
+        os.close(fd)
+    marker.unlink(missing_ok=True)
+    (root / "origin").unlink(missing_ok=True)
+
+
+def main():
+    command = sys.argv[1:]
+    if len(command) == 6 and command[0] == "serve":
+        serve(Path(command[1]), command[2], int(command[3]), int(command[4]), int(command[5]))
+        return
+    root = gate_root()
+    if command == ["start"]:
+        start(root)
+    elif command == ["stop"]:
+        stop(root)
+    elif command == ["check"]:
+        origin = stored_origin(root)
+        if not origin or not (root / "ready").is_file() or probe_local(GATE_PORT, origin[8:]) != (302, "/_session/login"):
+            raise ValueError("gate not ready")
+    elif len(command) == 2 and command[0] == "origin":
+        publish_origin(root, command[1])
+    else:
+        raise ValueError("invalid gate operation")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        # Do not log raw HTTP errors, credentials, paths or response bodies.
+        print("Web Session gate operation failed; access remains closed", file=sys.stderr)
+        sys.exit(1)

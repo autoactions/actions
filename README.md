@@ -71,6 +71,23 @@ and HTTPS readiness timing
 without printing the locator or email. Preparation failure prevents Ready;
 there is no background prewarming between Sessions.
 
+### code-server web authentication (Spec #1172)
+
+The candidate code-server path exposes only a loopback Nginx authentication
+gateway through an ordinary Quick Tunnel. The editor stays loopback-only.
+The canonical Clerk Owner page and one-time server-side PKCE redemption bind
+the browser session to the exact signed Ready origin, physical Attempt and
+frozen duration. There is no new long-lived key or credential passed to the
+browser or editor. Anonymous HTTP receives the login route; anonymous unsafe
+requests and WebSocket upgrades are denied. The gate lifetime is bounded by
+the original job deadline and the verified admission deadline. Startup or
+authorization failure never falls back to public access.
+
+This requires compatible Workflow and RCA Workers before executor
+synchronization; source merge alone is not production authorization. Existing
+Chrome and Ubuntu GUI sessions retain the OTP path and its OWNER_EMAIL setting
+until separately accepted.
+
 ### Ubuntu and Windows startup
 
 Optional CLI installation runs on the same disposable Runner alongside independent

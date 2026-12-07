@@ -45,6 +45,7 @@ jobs:
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 .github/workflows/*.yml
       - name: Test shared GitHub OIDC and bounded Session protocol
         run: |
+          test -x /usr/sbin/nginx
           python3 -m py_compile .github/scripts/session_action.py
           python3 -m unittest discover -s tests -p 'test_*.py'
       - name: Verify pinned cloudflared supports protected Quick Tunnels
@@ -156,6 +157,22 @@ jobs:
           # Verify no native login page/auth challenge survives.
           ! curl --silent --max-time 5 -D - -o /dev/null "http://127.0.0.1:$PORT/" | grep -Eiq '^www-authenticate:'
 
+      - name: Verify code-server local Clerk gate fails closed
+        if: ${{ matrix.service == 'code-server' }}
+        shell: bash
+        env:
+          ATTEMPT_ID: 11111111-1111-4111-8111-111111111111
+          DURATION_MINUTES: "5"
+        run: |
+          set -euo pipefail
+          date +%s > "$RUNNER_TEMP/session-action-start"
+          trap 'python3 .github/scripts/web_session_gate.py stop' EXIT
+          python3 .github/scripts/web_session_gate.py start
+          python3 .github/scripts/web_session_gate.py origin https://fixture.trycloudflare.com
+          python3 .github/scripts/web_session_gate.py check
+          test "$(curl --silent --max-time 2 -H 'Host: fixture.trycloudflare.com' --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8081/)" = 302
+          test "$(curl --silent --max-time 2 -H 'Host: fixture.trycloudflare.com' --request POST -H 'Origin: https://fixture.trycloudflare.com' --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8081/)" = 401
+
       - name: Smoke fixed Ubuntu Profile handoff beside independent Chrome
         if: ${{ matrix.service == 'chrome' }}
         shell: bash
@@ -238,7 +255,7 @@ jobs:
           (temp / "tunnel-expected").write_text(value)
           PY
           case "$TUNNEL_MODE" in
-            protected) port=8080; probe_path=/ ;;
+            protected) port=3000; probe_path=/ ;;
             public)
               port=5244
               probe_path=/api/public/settings
@@ -262,7 +279,7 @@ jobs:
         if: matrix.mode == 'protected'
         shell: bash
         env:
-          SESSION_SERVICE: code-server
+          SESSION_SERVICE: chrome
           OWNER_EMAIL: ci@example.com
         run: bash .github/scripts/start-tunnel.sh
       - name: Assert unauthenticated HTTPS cannot reach synthetic origin
@@ -276,7 +293,7 @@ jobs:
             *) echo 'Unexpected Quick Tunnel hostname' >&2; exit 1 ;;
           esac
           marker="$(cat "$RUNNER_TEMP/tunnel-expected")"
-          test "$(curl --fail --silent --max-time 2 http://127.0.0.1:8080/)" = "$marker"
+          test "$(curl --fail --silent --max-time 2 http://127.0.0.1:3000/)" = "$marker"
           status="$(curl --silent --show-error --max-time 15 --output "$RUNNER_TEMP/tunnel-anonymous-body" \
             --dump-header "$RUNNER_TEMP/tunnel-anonymous-headers" --write-out '%{http_code}' "$url/")"
           test "$status" = 302

@@ -26,6 +26,7 @@ class TunnelAllowedMailTests(unittest.TestCase):
                 "RUNNER_TEMP": tmp,
                 "GITHUB_STEP_SUMMARY": str(directory / "summary"),
                 "SESSION_SERVICE": service,
+                "SESSION_BROWSER_GUI_PORT": "12345",
             })
             if email is None:
                 env.pop("OWNER_EMAIL", None)
@@ -38,7 +39,7 @@ class TunnelAllowedMailTests(unittest.TestCase):
             return result.returncode, (directory / "curl-called").exists(), result.stderr
 
     def test_single_explicit_mailbox_reaches_download_for_both_services(self):
-        for service in ("chrome", "code-server"):
+        for service in ("chrome", "ubuntu-browser"):
             for address in ("alice@example.com", "alice.smith+tag_2%box@sub-domain.example.co.uk"):
                 with self.subTest(service=service, address=address):
                     status, reached_download, _ = self.invoke(address, service)
@@ -46,7 +47,7 @@ class TunnelAllowedMailTests(unittest.TestCase):
                     self.assertTrue(reached_download)
 
     def test_multiple_mailboxes_are_rejected_before_download(self):
-        for service in ("chrome", "code-server"):
+        for service in ("chrome", "ubuntu-browser"):
             for addresses in ("alice@example.com,bob@example.org",
                               " alice@example.com , bob@example.org "):
                 with self.subTest(service=service, addresses=addresses):
@@ -74,7 +75,7 @@ class TunnelAllowedMailTests(unittest.TestCase):
             "alice@a-.example.com", "alice@.example.com",
             "alice@a.-example.com",
         )
-        for service in ("chrome", "code-server"):
+        for service in ("chrome", "ubuntu-browser"):
             for addresses in invalid:
                 with self.subTest(service=service, addresses=addresses):
                     status, reached_download, stderr = self.invoke(addresses, service)

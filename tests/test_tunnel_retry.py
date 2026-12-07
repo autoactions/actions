@@ -78,6 +78,10 @@ case "${*: -1}" in
     printf '%s' '{"code":200,"data":{}}'
     exit 0 ;;
 esac
+if [[ "$SESSION_SERVICE" == code-server && " $* " != *" --dump-header "* ]]; then
+  printf 401
+  exit 0
+fi
 while (( $# )); do
   if [[ "$1" == --dump-header ]]; then
     if [[ "$FIXTURE_RESPONSE" == wrong_location ]]; then
@@ -89,12 +93,22 @@ while (( $# )); do
       printf 200
       exit 0
     fi
-    printf 'Location: https://login.trycloudflare.com/authorize?fixture\\r\\n' > "$2"
+    if [[ "$SESSION_SERVICE" == code-server ]]; then
+      printf 'Location: /_session/login\\r\\n' > "$2"
+    else
+      printf 'Location: https://login.trycloudflare.com/authorize?fixture\\r\\n' > "$2"
+    fi
     break
   fi
   shift
 done
 printf 302
+""",
+                "python3": """#!/bin/sh
+case "$1" in
+  */web_session_gate.py) exit 0 ;;
+esac
+exec /usr/bin/python3 "$@"
 """,
                 "sha256sum": "#!/bin/sh\ncat >/dev/null\n",
                 "sleep": """#!/bin/sh
@@ -149,14 +163,14 @@ fi
                 self.assertEqual(len(delays), 1)
                 self.assertIn(delays[0], range(15, 18))
                 self.assertEqual(url, "https://fixture.trycloudflare.com\n")
-                self.assertEqual("--allowed-mail" in args, service != "openlist")
+                self.assertEqual("--allowed-mail" in args, service in ("chrome", "ubuntu-browser"))
                 # The manual ingress has a bounded drain coordinated with RCA's
                 # dedicated service stop grace. Other entrypoints stay unchanged.
                 if service == "ubuntu-browser":
                     self.assertIn("--grace-period 2s", args)
                 else:
                     self.assertNotIn("--grace-period", args)
-                self.assertIn("http://127.0.0.1:" + {"chrome":"3000","code-server":"8080",
+                self.assertIn("http://127.0.0.1:" + {"chrome":"3000","code-server":"8081",
                               "openlist":"5244","ubuntu-browser":"12345"}[service], args)
 
     def test_repeated_429_is_bounded_and_cleans_pid(self):
@@ -206,11 +220,12 @@ fi
                 self.assertEqual(calls, 1)
                 self.assertFalse(delays or url or pid)
 
-    def test_protected_ready_requires_expected_otp_redirect(self):
-        for response in ("wrong_location", "unprotected"):
-            with self.subTest(response=response):
-                code, calls, delays, url, _, output, pid = self.invoke(
-                    ["ready"], "code-server", response=response)
-                self.assertNotEqual(code, 0, output)
-                self.assertEqual(calls, 1)
-                self.assertFalse(delays or url or pid)
+    def test_protected_ready_requires_expected_auth_redirect(self):
+        for service in ("chrome", "code-server"):
+            for response in ("wrong_location", "unprotected"):
+                with self.subTest(service=service,response=response):
+                    code, calls, delays, url, _, output, pid = self.invoke(
+                        ["ready"], service, response=response)
+                    self.assertNotEqual(code, 0, output)
+                    self.assertEqual(calls, 1)
+                    self.assertFalse(delays or url or pid)

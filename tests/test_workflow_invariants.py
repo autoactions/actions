@@ -165,7 +165,7 @@ class SessionWorkflowInvariants(unittest.TestCase):
                         else:
                             self.assertNotIn("${{ secrets.", text[join:ready])
                     self.assertIn("start-tunnel.sh", text[join:ready])
-                    if name == "openlist":
+                    if name in ("openlist", "code-server"):
                         self.assertNotIn("vars.OWNER_EMAIL", text[join:ready])
                     else:
                         self.assertIn("vars.OWNER_EMAIL", text[join:ready])
@@ -218,7 +218,7 @@ class SessionWorkflowInvariants(unittest.TestCase):
         self.assertNotIn("Stop-Process", snippet)
         self.assertNotIn("taskkill", snippet)
 
-    def test_web_service_tunnels_keep_otp_only_for_chrome_and_code_server(self):
+    def test_web_service_tunnels_preserve_native_and_owner_auth_boundaries(self):
         chrome = (ROOT / ".github/scripts/start-chrome.sh").read_text()
         code = (ROOT / ".github/scripts/start-code-server.sh").read_text()
         openlist = (ROOT / ".github/scripts/start-openlist.sh").read_text()
@@ -250,7 +250,10 @@ class SessionWorkflowInvariants(unittest.TestCase):
         self.assertIn('"$binary" tunnel --help', tunnel)
         self.assertIn('tunnel --no-autoupdate --url "http://127.0.0.1:$port" >', tunnel)
 
-        self.assertIn('if [[ "$service" != openlist ]]', tunnel)
+        self.assertIn('if [[ "$email_gate" == true ]]', tunnel)
+        self.assertIn('code-server) port=8081', tunnel)
+        self.assertIn('web_session_gate.py', tunnel)
+        self.assertIn('/_session/login', tunnel)
         self.assertIn('if [[ "$service" == openlist ]]', tunnel)
         self.assertIn('"$candidate/api/public/settings"', tunnel)
         self.assertIn('r.get("code")==200', tunnel)

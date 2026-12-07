@@ -1,0 +1,145 @@
+import http.client
+import http.server
+import importlib.util
+import json
+from pathlib import Path
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+import urllib.parse
+from unittest import mock
+
+SCRIPT = Path(__file__).resolve().parents[1] / ".github/scripts/web_session_gate.py"
+spec = importlib.util.spec_from_file_location("web_session_gate", SCRIPT)
+gate = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gate)
+ORIGIN = "https://fixture.trycloudflare.com"
+HOST = ORIGIN[8:]
+ATTEMPT = "123e4567-e89b-42d3-a456-426614174000"
+
+def fixture():
+    calls=[]
+    deadline=int(time.time())+300
+    def exchange(payload):
+        calls.append(payload)
+        return dict(allowed=True,attempt_id=ATTEMPT,session_url=ORIGIN,
+                    github_run_id=42,github_run_attempt=1,expires_at=deadline*1000)
+    return gate.Gate(ATTEMPT,42,1,deadline,lambda:ORIGIN,exchange),calls
+
+class GateTests(unittest.TestCase):
+    def test_bound_browser_exchange_and_replay(self):
+        g,calls=fixture()
+        location,cookie=g.login(ORIGIN)
+        start=urllib.parse.parse_qs(urllib.parse.urlsplit(location).fragment)
+        auth,_=gate.read_cookies(cookie.split(";")[0])
+        body=dict(code=gate.random_value(),state=start["state"][0])
+        self.assertIsNone(g.redeem(ORIGIN,{gate.STATE_COOKIE:gate.random_value()},body))
+        self.assertEqual(calls,[])
+        access=g.redeem(ORIGIN,auth,body)
+        self.assertIsNotNone(access)
+        self.assertEqual(gate.digest(calls[0]["verifier"]),start["challenge"][0])
+        self.assertNotIn("verifier",start)
+        self.assertIsNone(g.redeem(ORIGIN,auth,body))
+        self.assertEqual(len(calls),1)
+        cookies,forwarded=gate.read_cookies(access.split(";")[0]+"; application=keep")
+        self.assertTrue(g.allowed(cookies))
+        self.assertEqual(forwarded,"application=keep")
+        self.assertFalse(fixture()[0].allowed(cookies))
+        with mock.patch.object(gate.time,"time",return_value=g.deadline+1):
+            self.assertFalse(g.allowed(cookies))
+    def test_wrong_origin_and_duplicate_cookie(self):
+        g,_=fixture()
+        self.assertEqual(g.target(HOST),ORIGIN)
+        self.assertIsNone(g.target(HOST+".evil.test"))
+        name=gate.ACCESS_COOKIE+"="+gate.random_value()
+        with self.assertRaises(ValueError):gate.read_cookies(name+"; "+name)
+    def test_unknown_exchange_not_replayed(self):
+        g,_=fixture()
+        location,cookie=g.login(ORIGIN)
+        q=urllib.parse.parse_qs(urllib.parse.urlsplit(location).fragment)
+        auth,_=gate.read_cookies(cookie.split(";")[0])
+        data=dict(code=gate.random_value(),state=q["state"][0])
+        g.exchange=mock.Mock(side_effect=TimeoutError)
+        with self.assertRaises(TimeoutError):g.redeem(ORIGIN,auth,data)
+        self.assertIsNone(g.redeem(ORIGIN,auth,data))
+        self.assertEqual(g.exchange.call_count,1)
+
+class Echo(http.server.BaseHTTPRequestHandler):
+    protocol_version="HTTP/1.1"
+    def log_message(self,*args):pass
+    def do_GET(self):
+        if self.path=="/ws":
+            import hashlib,base64
+            key=self.headers["Sec-WebSocket-Key"]
+            accept=base64.b64encode(hashlib.sha1((key+"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+            self.send_response(101)
+            self.send_header("Upgrade","websocket");self.send_header("Connection","Upgrade")
+            self.send_header("Sec-WebSocket-Accept",accept);self.end_headers()
+            self.connection.settimeout(3)
+            if self.rfile.read(2)==b"\x81\x85":
+                mask=self.rfile.read(4);payload=self.rfile.read(5)
+                if bytes(x^mask[i%4] for i,x in enumerate(payload))==b"probe":
+                    self.wfile.write(b"\x81\x06mvp-ok");self.wfile.flush()
+            self.close_connection=True
+            return
+        self.body()
+    def do_POST(self):self.body()
+    def body(self):
+        b=json.dumps(dict(cookie=self.headers.get("Cookie"),authorization=self.headers.get("Authorization"),proto=self.headers.get("X-Forwarded-Proto"))).encode()
+        self.send_response(200);self.send_header("Content-Length",str(len(b)));self.end_headers();self.wfile.write(b)
+
+
+@unittest.skipUnless(Path("/usr/sbin/nginx").is_file(),"Nginx required for real local proxy tests")
+class ProxyTests(unittest.TestCase):
+    def test_actual_nginx(self):
+        g,_=fixture()
+        auth=http.server.ThreadingHTTPServer(("127.0.0.1",0),gate.Handler);auth.gate=g;auth.daemon_threads=True
+        backend=http.server.ThreadingHTTPServer(("127.0.0.1",0),Echo);backend.daemon_threads=True
+        for server in (auth,backend):threading.Thread(target=server.serve_forever,daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                with socket.socket() as s:s.bind(("127.0.0.1",0));port=s.getsockname()[1]
+                (Path(td)/"nginx.conf").write_text(gate.proxy_config(port,auth.server_port,backend.server_port))
+                command=["/usr/sbin/nginx","-p",td+"/","-c","nginx.conf"]
+                subprocess.run(command+["-t"],check=True,capture_output=True,timeout=5)
+                p=subprocess.Popen(command+["-g","daemon off;"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                def request(method,path="/",headers=None,body=None):
+                    c=http.client.HTTPConnection("127.0.0.1",port,timeout=3)
+                    try:
+                        c.request(method,path,body,{"Host":HOST,**(headers or {})})
+                        r=c.getresponse();return r.status,r.getheaders(),r.read()
+                    finally:c.close()
+                try:
+                    for _ in range(30):
+                        try:request("GET");break
+                        except OSError:time.sleep(.1)
+                    else:self.fail("proxy not ready")
+                    self.assertEqual(request("GET")[0],302)
+                    self.assertEqual(request("GET","/_session/auth")[0],404)
+                    self.assertEqual(request("POST",headers={"Origin":ORIGIN})[0],401)
+                    self.assertEqual(request("GET",headers={"Upgrade":"websocket","Origin":ORIGIN})[0],401)
+                    self.assertEqual(request("POST",headers={"Origin":"https://evil.test"})[0],403)
+                    st,h,_=request("GET","/_session/login");self.assertEqual(st,302)
+                    hdr=dict(h);q=urllib.parse.parse_qs(urllib.parse.urlsplit(hdr["Location"]).fragment)
+                    cookie=hdr["Set-Cookie"].split(";")[0]
+                    b=json.dumps(dict(code=gate.random_value(),state=q["state"][0]))
+                    st,h,_=request("POST","/_session/redeem",{"Origin":ORIGIN,"Cookie":cookie,"Content-Type":"application/json"},b)
+                    self.assertEqual(st,204)
+                    access=next(v for k,v in h if k.lower()=="set-cookie" and v.startswith(gate.ACCESS_COOKIE+"=")).split(";")[0]
+                    st,_,body=request("GET",headers={"Cookie":access+"; application=keep","Authorization":"spoof","X-Forwarded-Proto":"http"})
+                    self.assertEqual(st,200);self.assertEqual(json.loads(body),dict(cookie="application=keep",authorization=None,proto="https"))
+                    self.assertEqual(request("POST",headers={"Cookie":access,"Origin":"https://evil.test"})[0],403)
+                    self.assertEqual(request("POST",headers={"Cookie":access,"Origin":ORIGIN})[0],200)
+                    with socket.create_connection(("127.0.0.1",port),timeout=3) as s:
+                        s.sendall((f"GET /ws HTTP/1.1\r\nHost: {HOST}\r\nOrigin: {ORIGIN}\r\nCookie: {access}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").encode())
+                        f=s.makefile("rb");self.assertIn(b" 101 ",f.readline())
+                        while f.readline() not in (b"\r\n",b""):pass
+                        mask=b"1234";s.sendall(b"\x81\x85"+mask+bytes(x^mask[i%4] for i,x in enumerate(b"probe")))
+                        self.assertEqual(f.read(8),b"\x81\x06mvp-ok")
+                finally:
+                    p.terminate();p.wait(timeout=5)
+        finally:
+            for server in (auth,backend):server.shutdown();server.server_close()

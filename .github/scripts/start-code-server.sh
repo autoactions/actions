@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 # The loopback service has no separate login. External access is granted only
-# through the email-OTP protected Quick Tunnel verified before signed Ready.
+# through the local Clerk gate and Quick Tunnel verified before signed Ready.
 VERSION=4.140.0
 TARBALL="$RUNNER_TEMP/code-server.tar.gz"
 curl --fail --location --retry 2 \

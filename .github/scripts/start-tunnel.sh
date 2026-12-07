@@ -5,7 +5,7 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 service="${SESSION_SERVICE:-}"
 case "$service" in
   chrome) port=3000 ;;
-  code-server) port=8080 ;;
+  code-server) port=8081 ;;
   openlist) port=5244 ;;
   ubuntu-browser)
     port="${SESSION_BROWSER_GUI_PORT:-}"
@@ -15,10 +15,12 @@ case "$service" in
   *) echo 'Unknown tunnel service' >&2; exit 1 ;;
 esac
 
-# Chrome, Code Server and Ubuntu browser ingress require the email gate. OpenList handles its own
-# login and guest permissions, so its temporary Tunnel must allow public routes.
+# Chrome and Ubuntu browser retain OTP. Code-server uses its local Clerk gate.
+# OpenList handles its own native login and guest permissions.
+email_gate=false
+if [[ "$service" == chrome || "$service" == ubuntu-browser ]]; then email_gate=true; fi
 allowed_mail=''
-if [[ "$service" != openlist ]]; then
+if [[ "$email_gate" == true ]]; then
   allowed_mail="${OWNER_EMAIL:-}"
   # Match the whole mailbox: no whitespace, lists, wildcard, malformed dot
   # placement or malformed domain labels. Never normalize or choose a recipient.
@@ -44,7 +46,7 @@ printf '%s  %s\n' '053b80b0a23031a038fdbf3c073f59f82b8f1f152aa67971d7383ffafc0db
   sha256sum --check --status
 chmod 0700 "$binary"
 "$binary" --version | grep -Fq '2026.10.3'
-if [[ "$service" != openlist ]]; then
+if [[ "$email_gate" == true ]]; then
   # Consume the entire help stream: grep -q may close early and trigger SIGPIPE (141) under pipefail.
   "$binary" tunnel --help 2>&1 | grep -F -- '--allowed-mail' >/dev/null
 fi
@@ -67,6 +69,9 @@ fi
 # Ubuntu GUI is additionally bounded by the existing RCA opening deadline and
 # managed process group; its private RUNNER_TEMP is not the Job's RUNNER_TEMP.
 rm -f -- "$RUNNER_TEMP/session-tunnel-url" "$RUNNER_TEMP/session-tunnel-url.tmp"
+if [[ "$service" == code-server ]]; then
+  python3 "$script_dir/web_session_gate.py" start
+fi
 tunnel_started=$SECONDS
 wait_ready() {
   while (( SECONDS < deadline )); do
@@ -108,6 +113,27 @@ wait_ready() {
           url="$candidate"
           return 0
         fi
+      elif [[ "$service" == code-server ]]; then
+        # The actual allocated locator binds the otherwise closed local gate.
+        python3 "$script_dir/web_session_gate.py" origin "$candidate" || return 1
+        headers="$RUNNER_TEMP/session-tunnel-headers"
+        : >"$headers" || return 1
+        status="$(curl --silent --show-error --max-time "$probe_timeout" --dump-header "$headers" --output /dev/null --write-out '%{http_code}' "$candidate/" 2>/dev/null || true)"
+        location="$(awk 'tolower($1) == "location:" { gsub(/\r/, "", $2); print $2 }' "$headers" 2>/dev/null | tail -n 1 || true)"
+        if [[ "$status" == 302 && "$location" == /_session/login ]]; then
+          probe_timeout=$((deadline - SECONDS))
+          (( probe_timeout > 0 )) || break
+          (( probe_timeout <= 2 )) || probe_timeout=2
+          post="$(curl --silent --max-time "$probe_timeout" --request POST -H "Origin: $candidate" --output /dev/null --write-out '%{http_code}' "$candidate/" || true)"
+          probe_timeout=$((deadline - SECONDS))
+          (( probe_timeout > 0 )) || break
+          (( probe_timeout <= 2 )) || probe_timeout=2
+          ws="$(curl --silent --max-time "$probe_timeout" --http1.1 -H "Origin: $candidate" -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' --output /dev/null --write-out '%{http_code}' "$candidate/" || true)"
+          if [[ "$post" == 401 && "$ws" == 401 ]] && (( SECONDS < deadline )) && kill -0 "$pid" 2>/dev/null; then
+            url="$candidate"
+            return 0
+          fi
+        fi
       else
         # Protected sessions must redirect anonymous GETs to the OTP broker.
         headers="$RUNNER_TEMP/session-tunnel-headers"
@@ -140,7 +166,7 @@ for attempt in 1 2 3; do
   locator_seen=false
   locator_elapsed=0
   connection_seen=false
-  if [[ "$service" == openlist ]]; then
+  if [[ "$email_gate" == false ]]; then
     "$binary" tunnel --no-autoupdate --url "http://127.0.0.1:$port" >"$log" 2>&1 &
   else
     drain=()
@@ -184,6 +210,8 @@ fi
 printf '%s\n' "$url" >"$RUNNER_TEMP/session-tunnel-url"
 if [[ "$service" == openlist ]]; then
   printf '### %s Session\n\nTunnel: %s\n\nOpenList handles user login and guest permissions; this public URL has no Cloudflare email gate. The tunnel expires with the GitHub Job.\n' "$service" "$url" >> "$GITHUB_STEP_SUMMARY"
+elif [[ "$service" == code-server ]]; then
+  printf '### %s Session\n\nTunnel: %s\n\nOwner access uses Clerk through the local Session gate. The tunnel expires with the GitHub Job.\n' "$service" "$url" >> "$GITHUB_STEP_SUMMARY"
 else
   printf '### %s Session\n\nTunnel: %s\n\nThe email one-time PIN is the only access gate. The tunnel expires with the GitHub Job.\n' "$service" "$url" >> "$GITHUB_STEP_SUMMARY"
 fi
