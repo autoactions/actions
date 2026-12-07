@@ -2,6 +2,10 @@ import http.client
 import http.server
 import importlib.util
 import json
+import os
+import signal
+import sys
+from types import SimpleNamespace
 from pathlib import Path
 import socket
 import subprocess
@@ -50,6 +54,76 @@ class GateTests(unittest.TestCase):
         self.assertFalse(fixture()[0].allowed(cookies))
         with mock.patch.object(gate.time,"time",return_value=g.deadline+1):
             self.assertFalse(g.allowed(cookies))
+    def test_login_refresh_reuses_challenge_without_renewing_and_capacity_recovers(self):
+        g,_=fixture()
+        now=int(time.time())
+        with mock.patch.object(gate.time,"time",return_value=now):
+            location,cookie=g.login(ORIGIN)
+            auth,_=gate.read_cookies(cookie.split(";")[0])
+            browser=auth[gate.STATE_COOKIE]
+            for _ in range(gate.MAX_PENDING-1):
+                self.assertIsNotNone(g.login(ORIGIN))
+            self.assertEqual(len(g.pending),gate.MAX_PENDING)
+            self.assertIsNone(g.login(ORIGIN))
+        with mock.patch.object(gate.time,"time",return_value=now+5):
+            repeated,refreshed_cookie=g.login(ORIGIN,browser)
+            self.assertEqual(repeated,location)
+            self.assertEqual(refreshed_cookie.split(";")[0],cookie.split(";")[0])
+            self.assertEqual(len(g.pending),gate.MAX_PENDING)
+            self.assertEqual(g.login_retry_after(),295)
+            self.assertIn("Max-Age=295",refreshed_cookie)
+        # Test recovery before the original physical deadline, not a renewal.
+        g.deadline=now+301
+        with mock.patch.object(gate.time,"time",return_value=now+300):
+            new_location,_=g.login(ORIGIN,browser)
+            self.assertNotEqual(new_location,location)
+            self.assertEqual(len(g.pending),1)
+
+    def test_final_ready_checks_upstream_tunnel_and_public_gate(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)/"web-session-gate"
+            root.mkdir()
+            (root/"origin").write_text(ORIGIN)
+            (root/"ready").touch()
+            (root.parent/"session-tunnel-url").write_text(ORIGIN)
+            tunnel=mock.Mock(return_value=123)
+            def local(port,host):
+                return (302,"/_session/login") if port==gate.GATE_PORT else (200,None)
+            with mock.patch.dict(sys.modules,{"session_tunnel":SimpleNamespace(tunnel_pid=tunnel)}), \
+                 mock.patch.object(gate,"probe_local",side_effect=local) as health, \
+                 mock.patch.object(gate,"probe_public",return_value=(302,"/_session/login")) as public:
+                gate.check(root)
+                public.assert_called_once_with(ORIGIN)
+                tunnel.return_value=None
+                with self.assertRaisesRegex(ValueError,"tunnel"):gate.check(root)
+                tunnel.return_value=123
+                health.side_effect=lambda port,host: (302,"/_session/login") if port==gate.GATE_PORT else (503,None)
+                with self.assertRaisesRegex(ValueError,"upstream"):gate.check(root)
+                health.side_effect=local
+                public.return_value=(502,None)
+                with self.assertRaisesRegex(ValueError,"public"):gate.check(root)
+                public.return_value=(302,"/_session/login")
+                tunnel.side_effect=[123,None]
+                with self.assertRaisesRegex(ValueError,"changed"):gate.check(root)
+                tunnel.side_effect=None
+                (root.parent/"session-tunnel-url").write_text("https://other.trycloudflare.com")
+                with self.assertRaisesRegex(ValueError,"tunnel"):gate.check(root)
+
+    def test_cleanup_does_not_signal_unowned_process(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            p=subprocess.Popen([sys.executable,"-c","import time;time.sleep(30)"],start_new_session=True)
+            try:
+                (root/"pid").write_text(str(p.pid))
+                (root/"origin").write_text(ORIGIN)
+                with self.assertRaisesRegex(ValueError,"ownership"):
+                    gate.stop(root)
+                self.assertIsNone(p.poll())
+                self.assertTrue((root/"pid").exists())
+                self.assertFalse((root/"origin").exists())
+            finally:
+                p.terminate();p.wait(timeout=3)
+
     def test_wrong_origin_and_duplicate_cookie(self):
         g,_=fixture()
         self.assertEqual(g.target(HOST),ORIGIN)
@@ -78,7 +152,7 @@ class Echo(http.server.BaseHTTPRequestHandler):
             self.send_response(101)
             self.send_header("Upgrade","websocket");self.send_header("Connection","Upgrade")
             self.send_header("Sec-WebSocket-Accept",accept);self.end_headers()
-            self.connection.settimeout(3)
+            self.connection.settimeout(10)
             if self.rfile.read(2)==b"\x81\x85":
                 mask=self.rfile.read(4);payload=self.rfile.read(5)
                 if bytes(x^mask[i%4] for i,x in enumerate(payload))==b"probe":
@@ -125,6 +199,12 @@ class ProxyTests(unittest.TestCase):
                     st,h,_=request("GET","/_session/login");self.assertEqual(st,302)
                     hdr=dict(h);q=urllib.parse.parse_qs(urllib.parse.urlsplit(hdr["Location"]).fragment)
                     cookie=hdr["Set-Cookie"].split(";")[0]
+                    for _ in range(gate.MAX_PENDING-1):
+                        self.assertEqual(request("GET","/_session/login")[0],302)
+                    st,h,_=request("GET","/_session/login")
+                    self.assertEqual(st,429);self.assertGreater(int(dict(h)["Retry-After"]),0)
+                    st,h,_=request("GET","/_session/login",{"Cookie":cookie})
+                    self.assertEqual(st,302);self.assertEqual(dict(h)["Location"],hdr["Location"])
                     b=json.dumps(dict(code=gate.random_value(),state=q["state"][0]))
                     st,h,_=request("POST","/_session/redeem",{"Origin":ORIGIN,"Cookie":cookie,"Content-Type":"application/json"},b)
                     self.assertEqual(st,204)
@@ -143,3 +223,74 @@ class ProxyTests(unittest.TestCase):
                     p.terminate();p.wait(timeout=5)
         finally:
             for server in (auth,backend):server.shutdown();server.server_close()
+
+    def test_supervisor_sigkill_still_closes_existing_websocket(self):
+        # Real supervisor + Nginx + loopback WS backend. The only stub is
+        # the online Owner exchange, which is not part of this fault.
+        backend=http.server.ThreadingHTTPServer(("127.0.0.1",0),Echo)
+        backend.daemon_threads=True
+        threading.Thread(target=backend.serve_forever,daemon=True).start()
+        with tempfile.TemporaryDirectory() as td, socket.socket() as port1, socket.socket() as port2:
+            root=Path(td)/"gate"
+            root.mkdir()
+            port1.bind(("127.0.0.1",0));port2.bind(("127.0.0.1",0))
+            gate_port,auth_port=port1.getsockname()[1],port2.getsockname()[1]
+            port1.close();port2.close()
+            script="""
+import sys,functools
+from pathlib import Path
+sys.path.insert(0,sys.argv[1])
+import web_session_gate as g
+root=Path(sys.argv[2])
+g.GATE_PORT,g.AUTH_PORT,backend=map(int,sys.argv[3:6])
+g.proxy_config=functools.partial(g.proxy_config,g.GATE_PORT,g.AUTH_PORT,backend)
+attempt,origin=sys.argv[6:8]
+deadline=int(g.time.time())+300
+def exchange(p):
+    return dict(allowed=True,attempt_id=attempt,session_url=origin,github_run_id=42,github_run_attempt=1,expires_at=deadline*1000)
+g.Gate.__init__.__defaults__=(exchange,)
+g.serve(root,attempt,42,1,deadline)
+"""
+            p=subprocess.Popen([sys.executable,"-c",script,str(SCRIPT.parent),str(root),
+                                str(gate_port),str(auth_port),str(backend.server_port),ATTEMPT,ORIGIN],
+                               start_new_session=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            (root/"pid").write_text(str(p.pid))
+            try:
+                for _ in range(60):
+                    if p.poll() is not None:self.fail("supervisor exited")
+                    if (root/"ready").is_file():break
+                    time.sleep(.05)
+                else:self.fail("supervisor not ready")
+                gate.publish_origin(root,ORIGIN)
+                def request(method,path,headers=None,body=None):
+                    c=http.client.HTTPConnection("127.0.0.1",gate_port,timeout=3)
+                    try:
+                        c.request(method,path,body,{"Host":HOST,**(headers or {})})
+                        r=c.getresponse();return r.status,r.getheaders(),r.read()
+                    finally:c.close()
+                st,h,_=request("GET","/_session/login");self.assertEqual(st,302)
+                hdr=dict(h);q=urllib.parse.parse_qs(urllib.parse.urlsplit(hdr["Location"]).fragment)
+                st,h,_=request("POST","/_session/redeem",{"Origin":ORIGIN,"Cookie":hdr["Set-Cookie"].split(";")[0],"Content-Type":"application/json"},json.dumps(dict(code=gate.random_value(),state=q["state"][0])))
+                self.assertEqual(st,204)
+                access=next(v for k,v in h if k.lower()=="set-cookie" and v.startswith(gate.ACCESS_COOKIE+"=")).split(";")[0]
+                with socket.create_connection(("127.0.0.1",gate_port),timeout=3) as s:
+                    s.sendall((f"GET /ws HTTP/1.1\r\nHost: {HOST}\r\nOrigin: {ORIGIN}\r\nCookie: {access}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").encode())
+                    with s.makefile("rb") as f:
+                        self.assertIn(b" 101 ",f.readline())
+                        while f.readline() not in (b"\r\n",b""):pass
+                        p.kill();p.wait(timeout=3)
+                        # Existing upgraded transport survives loss of the
+                        # auth process until the orphan Nginx is terminated.
+                        gate.stop(root)
+                        self.assertEqual(f.read(1),b"")
+                for port in (gate_port,auth_port):
+                    with self.assertRaises(OSError):
+                        socket.create_connection(("127.0.0.1",port),timeout=.5)
+                self.assertFalse((root/"pid").exists())
+                gate.stop(root)
+            finally:
+                # Only the isolated test process group created above.
+                try:os.killpg(p.pid,signal.SIGKILL)
+                except ProcessLookupError:pass
+                p.wait(timeout=3)
+                backend.shutdown();backend.server_close()

@@ -169,7 +169,7 @@ jobs:
           trap 'python3 .github/scripts/web_session_gate.py stop' EXIT
           python3 .github/scripts/web_session_gate.py start
           python3 .github/scripts/web_session_gate.py origin https://fixture.trycloudflare.com
-          python3 .github/scripts/web_session_gate.py check
+          python3 -c 'import sys; sys.path.insert(0, ".github/scripts"); from web_session_gate import check_local,gate_root; check_local(gate_root())'
           test "$(curl --silent --max-time 2 -H 'Host: fixture.trycloudflare.com' --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8081/)" = 302
           test "$(curl --silent --max-time 2 -H 'Host: fixture.trycloudflare.com' --request POST -H 'Origin: https://fixture.trycloudflare.com' --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8081/)" = 401
 

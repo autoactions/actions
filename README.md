@@ -81,7 +81,12 @@ frozen duration. There is no new long-lived key or credential passed to the
 browser or editor. Anonymous HTTP receives the login route; anonymous unsafe
 requests and WebSocket upgrades are denied. The gate lifetime is bounded by
 the original job deadline and the verified admission deadline. Startup or
-authorization failure never falls back to public access.
+authorization failure never falls back to public access. Signed Ready rechecks
+the actual editor, local gate, owned Tunnel process and public HTTPS login
+route after optional CLI preparation. A browser with an outstanding challenge
+can retry without extending its expiry or allocating another slot; excess
+new challenges receive a bounded retry hint. Cleanup confirms the owned Nginx
+process group even after supervisor failure and retains an unconfirmed receipt.
 
 This requires compatible Workflow and RCA Workers before executor
 synchronization; source merge alone is not production authorization. Existing

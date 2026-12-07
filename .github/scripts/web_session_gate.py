@@ -5,6 +5,7 @@ import hmac
 import http.client
 import http.server
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -105,17 +106,29 @@ class Gate:
         origin = self.origin()
         return origin if origin and ORIGIN.fullmatch(origin) and host == origin[8:] and time.time() < self.deadline else None
 
-    def login(self, origin):
-        state, verifier, browser = random_value(), random_value(), random_value()
-        expires = min(self.deadline, time.time() + 300)
+    def login(self, origin, browser=None):
         with self.lock:
             self.prune()
-            if len(self.pending) >= MAX_PENDING or expires <= time.time():
-                return None
-            self.pending[state] = (verifier, digest(browser), expires)
+            now = time.time()
+            existing = next(((state, record) for state, record in self.pending.items()
+                             if browser and hmac.compare_digest(record[1], digest(browser))), None)
+            if existing:
+                state, (verifier, _, expires) = existing
+            else:
+                expires = min(self.deadline, now + 300)
+                if len(self.pending) >= MAX_PENDING or expires <= now:
+                    return None
+                state, verifier, browser = random_value(), random_value(), random_value()
+                self.pending[state] = (verifier, digest(browser), expires)
         query = urllib.parse.urlencode({"attempt_id": self.attempt, "session_url": origin,
                                         "state": state, "challenge": digest(verifier)})
         return BROKER + "#" + query, cookie_value(STATE_COOKIE, browser, expires - time.time())
+
+    def login_retry_after(self):
+        with self.lock:
+            self.prune()
+            now = time.time()
+            return max(1, math.ceil(min((r[2] for r in self.pending.values()), default=now) - now))
 
     def redeem(self, origin, cookies, data):
         if (not isinstance(data, dict) or set(data) != {"code", "state"} or
@@ -212,9 +225,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if self.path == "/_session/login":
                 if gate.allowed(cookies):
                     return self.reply(302, headers=(("Location", "/"),))
-                result = gate.login(origin)
+                result = gate.login(origin, cookies.get(STATE_COOKIE))
                 if not result:
-                    return self.reply(429)
+                    return self.reply(429, b"Login capacity reached. Retry after the indicated wait.",
+                                      (("Retry-After", str(gate.login_retry_after())),
+                                       ("Content-Type", "text/plain; charset=utf-8")))
                 url, cookie = result
                 return self.reply(302, headers=(("Location", url), ("Set-Cookie", cookie)))
             if self.path == "/_session/callback":
@@ -365,6 +380,40 @@ def probe_local(port, host):
         connection.close()
 
 
+def check_local(root):
+    origin = stored_origin(root)
+    if not origin or not (root / "ready").is_file() or probe_local(GATE_PORT, origin[8:]) != (302, "/_session/login"):
+        raise ValueError("gate not ready")
+    if probe_local(8080, "127.0.0.1:8080")[0] != 200:
+        raise ValueError("upstream not ready")
+    return origin
+
+
+def probe_public(origin):
+    if not ORIGIN.fullmatch(origin):
+        raise ValueError("invalid origin")
+    connection = http.client.HTTPSConnection(origin[8:], timeout=3, context=ssl.create_default_context())
+    try:
+        connection.request("GET", "/")
+        response = connection.getresponse()
+        return response.status, response.getheader("Location")
+    finally:
+        connection.close()
+
+
+def check(root):
+    from session_tunnel import tunnel_pid
+    origin = check_local(root)
+    locator = (root.parent / "session-tunnel-url").read_text(encoding="ascii").strip()
+    if origin != locator or tunnel_pid() is None:
+        raise ValueError("tunnel not ready")
+    if probe_public(origin) != (302, "/_session/login"):
+        raise ValueError("public gate not ready")
+    # Recheck both local dependencies after the network probe.
+    if check_local(root) != origin or tunnel_pid() is None:
+        raise ValueError("session changed before Ready")
+
+
 def serve(root, attempt, run_id, run_attempt, deadline):
     if not time.time() < deadline <= time.time() + 300 * 60:
         raise ValueError("invalid gate deadline")
@@ -446,6 +495,56 @@ def start(root):
         raise
 
 
+def owned_processes(root, leader):
+    """Snapshot the dedicated Session's live supervisor and Nginx processes.
+
+    A PID alone is not ownership. The exact private Nginx prefix or supervisor
+    command anchors the process group, and pidfds prevent PID-reuse signals.
+    """
+    owned = []
+    anchored = False
+    supervisor = [os.fsencode(Path(__file__).resolve()), b"serve", os.fsencode(root)]
+    nginx = os.fsencode(f"nginx: master process /usr/sbin/nginx -p {root}/ -c nginx.conf -g daemon off;")
+    nginx_args = [b"/usr/sbin/nginx", b"-p", os.fsencode(str(root) + "/"), b"-c", b"nginx.conf"]
+    try:
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdecimal():
+                continue
+            pid = int(entry.name)
+            fd = None
+            try:
+                if os.getsid(pid) != leader or os.getpgid(pid) != leader:
+                    continue
+                fd = os.pidfd_open(pid)
+                raw = (entry / "cmdline").read_bytes().rstrip(b"\0 ")
+                if not raw:
+                    continue  # exited/zombie
+                if os.getsid(pid) != leader or os.getpgid(pid) != leader:
+                    continue
+                argv = raw.split(b"\0")
+                worker = pid != leader and raw == b"nginx: worker process"
+                if pid == leader and argv[1:4] == supervisor:
+                    anchored = True
+                elif raw == nginx or argv[:5] == nginx_args:
+                    anchored = True
+                elif not worker:
+                    raise ValueError("gate process group ownership unconfirmed")
+                owned.append((fd, worker))
+                fd = None
+            except (ProcessLookupError, FileNotFoundError):
+                continue
+            finally:
+                if fd is not None:
+                    os.close(fd)
+        if owned and not anchored:
+            raise ValueError("gate process group anchor unavailable")
+        return owned
+    except BaseException:
+        for fd, _ in owned:
+            os.close(fd)
+        raise
+
+
 def stop(root):
     marker = root / "pid"
     if not marker.exists():
@@ -453,31 +552,50 @@ def stop(root):
     pid = int(marker.read_text(encoding="ascii"))
     if pid <= 1:
         raise ValueError("invalid gate process")
-    try:
-        fd = os.pidfd_open(pid)
-    except ProcessLookupError:
-        marker.unlink(missing_ok=True)
-        return
-    try:
-        poll = select.poll()
-        poll.register(fd, select.POLLIN)
-        if poll.poll(0):
-            marker.unlink(missing_ok=True)
-            (root / "origin").unlink(missing_ok=True)
-            return
-        argv = (Path("/proc") / str(pid) / "cmdline").read_bytes().split(b"\0")
-        expected = [os.fsencode(Path(__file__).resolve()), b"serve", os.fsencode(root)]
-        if argv[1:4] != expected:
-            raise ValueError("gate ownership unconfirmed")
-        signal.pidfd_send_signal(fd, signal.SIGTERM)
-        if not poll.poll(9000):
-            raise ValueError("gate termination unconfirmed")
-    except ProcessLookupError:
-        pass
-    finally:
-        os.close(fd)
-    marker.unlink(missing_ok=True)
+    # Close new admission even when cleanup is incomplete. Retain the PID
+    # receipt until the exact owned ingress group is confirmed stopped.
     (root / "origin").unlink(missing_ok=True)
+    (root / "ready").unlink(missing_ok=True)
+    fds = owned_processes(root, pid)
+    try:
+        for sig, timeout in ((signal.SIGTERM, 9000), (signal.SIGKILL, 3000)):
+            poll = select.poll()
+            pending = set()
+            for fd, worker in fds:
+                # Let the master stop its own workers before force-kill;
+                # killing a worker first could make a live master respawn it.
+                try:
+                    if not worker or sig == signal.SIGKILL:
+                        signal.pidfd_send_signal(fd, sig)
+                except ProcessLookupError:
+                    continue
+                poll.register(fd, select.POLLIN)
+                pending.add(fd)
+            deadline = time.monotonic() + timeout / 1000
+            while pending:
+                left = max(0, math.ceil((deadline - time.monotonic()) * 1000))
+                events = poll.poll(left)
+                for fd, _ in events:
+                    poll.unregister(fd)
+                    pending.discard(fd)
+                if not pending or time.monotonic() >= deadline:
+                    break
+            if not pending:
+                break
+        else:
+            raise ValueError("gate termination unconfirmed")
+    finally:
+        for fd, _ in fds:
+            os.close(fd)
+    # A newly spawned worker must not escape the initial snapshot.
+    remaining = owned_processes(root, pid)
+    try:
+        if remaining:
+            raise ValueError("gate process group still active")
+    finally:
+        for fd, _ in remaining:
+            os.close(fd)
+    marker.unlink(missing_ok=True)
 
 
 def main():
@@ -491,9 +609,7 @@ def main():
     elif command == ["stop"]:
         stop(root)
     elif command == ["check"]:
-        origin = stored_origin(root)
-        if not origin or not (root / "ready").is_file() or probe_local(GATE_PORT, origin[8:]) != (302, "/_session/login"):
-            raise ValueError("gate not ready")
+        check(root)
     elif len(command) == 2 and command[0] == "origin":
         publish_origin(root, command[1])
     else:
