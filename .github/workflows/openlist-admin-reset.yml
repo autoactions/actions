@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       confirm:
-        description: Type RESET_OPENLIST_ADMIN to update the persistent MySQL admin password from SESSION_SERVICE_PASSWORD
+        description: Type RESET_OPENLIST_ADMIN for recovery or INITIALIZE_OPENLIST_POSTGRES for dedicated empty Neon setup
         required: true
         type: string
 
@@ -26,7 +26,8 @@ jobs:
           DISPATCH_REF: ${{ github.ref }}
         run: |
           set -euo pipefail
-          if [[ "$DISPATCH_REF" != 'refs/heads/main' || "$CONFIRM" != 'RESET_OPENLIST_ADMIN' ]]; then
+          if [[ "$DISPATCH_REF" != 'refs/heads/main' ]] ||
+             [[ "$CONFIRM" != 'RESET_OPENLIST_ADMIN' && "$CONFIRM" != 'INITIALIZE_OPENLIST_POSTGRES' ]]; then
             echo 'OpenList admin reset refused: select main and provide the exact confirmation' >&2
             exit 1
           fi
@@ -35,13 +36,19 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
-      - name: Reset persistent OpenList admin and verify login
+      - name: Initialize empty database or reset persistent OpenList admin and verify login
         shell: bash
         env:
           SESSION_SERVICE_PASSWORD: ${{ secrets.SESSION_SERVICE_PASSWORD }}
           OPENLIST_DATABASE_URI: ${{ secrets.OPENLIST_DATABASE_URI }}
-          OPENLIST_DATABASE_CA: ${{ secrets.OPENLIST_DATABASE_CA }}
-        run: bash .github/scripts/start-openlist.sh --reset-admin
+          CONFIRM: ${{ inputs.confirm }}
+          OPENLIST_INIT_EXPECTED_HOST: ep-mute-dew-bisg46kb.c-5.ap-southeast-1.aws.neon.tech
+        run: |
+          if [[ "$CONFIRM" == 'INITIALIZE_OPENLIST_POSTGRES' ]]; then
+            bash .github/scripts/start-openlist.sh --initialize-empty
+          else
+            bash .github/scripts/start-openlist.sh --reset-admin
+          fi
       - name: Remove isolated recovery service and credentials
         if: always()
         shell: bash

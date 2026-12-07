@@ -186,10 +186,10 @@ jobs:
           docker rm --force session-openlist session-chrome >/dev/null 2>&1 || true
           rm -f "$RUNNER_TEMP/session-service-password"
 
-  smoke-openlist-mysql:
+  smoke-openlist-postgres:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    # Exercises the real startup script with a throwaway TLS MySQL Docker
-    # container. No repo Secrets, Aiven credentials, or Workflow MCP grants.
+    # Exercises the real startup script with a throwaway TLS PostgreSQL Docker
+    # container. No repo Secrets, production database credentials, or Workflow MCP grants.
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -199,10 +199,10 @@ jobs:
           persist-credentials: false
       - name: Validate integration test script syntax
         shell: bash
-        run: bash -n .github/scripts/test-openlist-mysql.sh
-      - name: Test real OpenList startup and persistent TLS MySQL restart
+        run: bash -n .github/scripts/test-openlist-postgres.sh
+      - name: Test real OpenList startup and persistent TLS PostgreSQL restart
         shell: bash
-        run: bash .github/scripts/test-openlist-mysql.sh
+        run: bash .github/scripts/test-openlist-postgres.sh
 
   smoke-quick-tunnel:
     # No Actions Secrets, Workflow MCP access or production services. The

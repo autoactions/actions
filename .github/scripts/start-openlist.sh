@@ -2,9 +2,11 @@
 set -euo pipefail
 
 reset_admin=false
+initialize_empty=false
 case "${1:-}" in
   '') test "$#" -eq 0 ;;
   --reset-admin) test "$#" -eq 1; reset_admin=true ;;
+  --initialize-empty) test "$#" -eq 1; initialize_empty=true ;;
   *) echo 'Unsupported OpenList startup mode' >&2; exit 1 ;;
 esac
 
@@ -14,14 +16,13 @@ if [[ -z "${SESSION_SERVICE_PASSWORD:-}" ||
   echo 'SESSION_SERVICE_PASSWORD must be a non-empty single-line password' >&2
   exit 1
 fi
-# No local SQLite fallback: OpenList requires an approved external MySQL URI.
+# Normal Sessions require existing native schema; first-run initialization is explicit.
 umask 077
 startup_started=$SECONDS
 mkdir -p "$RUNNER_TEMP/openlist-data"
 python3 .github/scripts/openlist-db-config.py "$RUNNER_TEMP/openlist-data/config.json"
-# Read-only schema guard before OpenList CLI can create tables or reset admin.
-# Reuse the MySQL client provided by the GitHub-hosted Ubuntu Runner.
-python3 - "$RUNNER_TEMP/openlist-data/config.json" "$RUNNER_TEMP/openlist-data/database-ca.pem" "$reset_admin" <<'PY'
+preflight_mode() {
+python3 - "$RUNNER_TEMP/openlist-data/config.json" "$1" <<'PREFLIGHT'
 import json
 import os
 import re
@@ -29,75 +30,111 @@ import subprocess
 import sys
 from pathlib import Path
 
+# Column/type contract observed from the pinned OpenList native PostgreSQL schema.
+# Keep this in sync with the digest-pinned runtime when deliberately upgrading it.
+expected = {
+    "x_meta": "id:int8 path:text read_users:text read_users_sub:bool write_users:text write_users_sub:bool password:text p_sub:bool write:bool w_sub:bool hide:text h_sub:bool readme:text r_sub:bool header:text header_sub:bool",
+    "x_search_nodes": "parent:text name:text is_dir:bool size:int8",
+    "x_setting_items": "key:text value:text help:text type:text options:text group:int8 flag:int8 index:int8",
+    "x_sharing_dbs": "id:varchar files_raw:text expires:timestamptz pwd:text accessed:int8 max_accessed:int8 creator_id:int8 disabled:bool remark:text readme:text header:text order_by:text order_direction:text extract_folder:text",
+    "x_ssh_public_keys": "id:int8 user_id:int8 title:text fingerprint:text key_str:text added_time:timestamptz last_used_time:timestamptz",
+    "x_storages": "id:int8 mount_path:text order:int8 driver:text cache_expiration:int8 custom_cache_policies:text status:text addition:text remark:text modified:timestamptz disabled:bool disable_index:bool enable_sign:bool order_by:text order_direction:text extract_folder:text web_proxy:bool webdav_policy:text proxy_range:bool down_proxy_url:text disable_proxy_sign:bool",
+    "x_task_items": "key:text persist_data:text",
+    "x_users": "id:int8 username:text pwd_hash:text pwd_ts:int8 salt:text password:text base_path:text role:int8 disabled:bool permission:int4 otp_secret:text sso_id:text authn:text allow_ldap:bool",
+}
 try:
-    config = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["database"]
-    name = config["name"]
-    if not re.fullmatch(r"[A-Za-z0-9_]{1,64}", name):
-        raise ValueError("invalid_schema_name")
-    # Credentials stay in subprocess environment, never command-line arguments or logs.
-    env = {
-        "PATH": os.environ.get("PATH", ""),
-        "HOME": os.environ["RUNNER_TEMP"],
-        "MYSQL_PWD": config["password"],
-    }
-    client = [
-        "mysql", "--no-defaults", "--protocol=TCP",
-        "--host=" + config["host"], "--port=" + str(config["port"]),
-        "--user=" + config["user"], "--connect-timeout=8",
-        "--ssl-mode=VERIFY_IDENTITY", "--ssl-ca=" + sys.argv[2],
-        "--database=information_schema", "--batch", "--skip-column-names",
-    ]
-
-    def read(query):
-        result = subprocess.run(
-            client + ["--execute=" + query], env=env, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=15,
-            check=False,
-        )
-        if result.returncode != 0:
-            match = re.search(r"\bERROR\s+([0-9]{4})\b", result.stderr)
-            code = match.group(1) if match else "unknown"
-            print("OpenList MySQL client error code: " + code, file=sys.stderr)
-            raise ValueError("mysql_client_failed")
+    cfg = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["database"]
+    initialize_empty = sys.argv[2] == "true"
+    if initialize_empty and (not os.environ.get("OPENLIST_INIT_EXPECTED_HOST")
+            or cfg["host"] != os.environ["OPENLIST_INIT_EXPECTED_HOST"]
+            or cfg["name"] != "openlist" or cfg["user"] != "openlist"
+            or str(cfg["port"]) != os.environ.get("OPENLIST_INIT_EXPECTED_PORT", "5432")):
+        raise ValueError("unexpected_init_target")
+    env = {k: os.environ[k] for k in ("PATH", "SSL_CERT_FILE", "SSL_CERT_DIR") if k in os.environ}
+    env.update(HOME=os.environ["RUNNER_TEMP"], PGHOST=cfg["host"],
+               PGPORT=str(cfg["port"]), PGUSER=cfg["user"], PGDATABASE=cfg["name"],
+               PGPASSWORD=cfg["password"], PGSSLMODE="verify-full", PGSSLROOTCERT="system",
+               PGCHANNELBINDING="require", PGCONNECT_TIMEOUT="8",
+               PGOPTIONS="-c search_path=public -c default_transaction_read_only=on -c statement_timeout=12000",
+               LC_ALL="C")
+    def read(sql):
+        result = subprocess.run(["psql", "-X", "-w", "-qAt", "-v", "ON_ERROR_STOP=1",
+                                 "-v", "VERBOSITY=verbose", "-c", sql],
+                                env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                                text=True, timeout=20)
+        if result.returncode:
+            code = re.search(r"ERROR:  ([0-9A-Z]{5}):", result.stderr)
+            if code:
+                print("OpenList PostgreSQL SQLSTATE: " + code.group(1), file=sys.stderr)
+            reason = ("tls_verification_failed" if "certificate" in result.stderr.lower() else
+                      "database_client_failed")
+            raise ValueError(reason)
         return result.stdout.strip()
 
-    if read("SELECT COUNT(*) FROM information_schema.schemata "
-            "WHERE schema_name='" + name + "'") != "1":
-        raise ValueError("schema_missing")
-    # Treat all views as unexpected, even if they have OpenList-like names.
-    rows = read("SELECT table_name, table_type FROM information_schema.tables "
-                "WHERE table_schema='" + name + "' ORDER BY table_name LIMIT 257").splitlines()
+    # Inspect the actual relations, not merely names exposed by information_schema.
+    # Normal indexes/sequences must be attached to one of the application tables.
+    rows = json.loads(read("""
+SELECT coalesce(json_agg(row_to_json(q)), '[]'::json) FROM (
+  SELECT c.relname AS name, c.relkind AS kind,
+    coalesce(i.relname, seq.relname, '') AS owner,
+    CASE WHEN c.relkind='r' THEN ARRAY(
+      SELECT a.attname || ':' || t.typname
+      FROM pg_attribute a JOIN pg_type t ON t.oid=a.atttypid
+      WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
+        AND t.typnamespace='pg_catalog'::regnamespace
+    ) END AS columns
+  FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+  LEFT JOIN pg_index ix ON ix.indexrelid=c.oid
+  LEFT JOIN pg_class i ON i.oid=ix.indrelid AND i.relnamespace=n.oid
+  LEFT JOIN pg_depend d ON c.relkind='S' AND d.classid='pg_class'::regclass
+    AND d.objid=c.oid AND d.refclassid='pg_class'::regclass AND d.deptype IN ('a','i')
+  LEFT JOIN pg_class seq ON seq.oid=d.refobjid AND seq.relnamespace=n.oid
+  WHERE n.nspname='public'
+  ORDER BY c.relname LIMIT 257
+) q
+"""))
     if len(rows) > 256:
         raise ValueError("schema_object_limit")
-    tables = []
+    if initialize_empty:
+        if rows:
+            raise ValueError("initialization_requires_empty_schema")
+        print("OpenList PostgreSQL dedicated empty schema verified")
+        sys.exit(0)
+    tables = set()
     for row in rows:
-        parts = row.split("\t")
-        if len(parts) != 2 or not parts[0].startswith("x_") or parts[1] != "BASE TABLE":
+        if row["kind"] == "r" and row["name"] in expected:
+            tables.add(row["name"])
+        elif row["kind"] in ("i", "S") and row["owner"] in expected:
+            pass
+        else:
             raise ValueError("unexpected_objects")
-        tables.append(parts[0])
-    # A lone x_users table is not proof that this is an OpenList database.
-    # The pinned OpenList v4.2.6 migrates these three core models together.
-    if tables and not {"x_users", "x_storages", "x_setting_items"}.issubset(tables):
-        raise ValueError("incomplete_schema")
-    # A recovery request must never initialize an empty or unintended database.
-    if sys.argv[3] == "true" and not tables:
-        raise ValueError("empty_recovery_schema")
-except (OSError, ValueError, KeyError, IndexError, TypeError,
-        subprocess.TimeoutExpired) as exc:
-    known = {"invalid_schema_name", "schema_missing", "mysql_client_failed",
-             "schema_object_limit", "unexpected_objects", "incomplete_schema",
-             "empty_recovery_schema"}
-    reason = ("mysql_client_timeout" if isinstance(exc, subprocess.TimeoutExpired)
-              else "mysql_client_os_error" if isinstance(exc, OSError)
-              else str(exc) if isinstance(exc, ValueError) and str(exc) in known
-              else "unexpected_preflight_state")
-    print("OpenList MySQL read-only preflight failed; initialization refused", file=sys.stderr)
+    if tables != set(expected):
+        raise ValueError("empty_or_incomplete_schema")
+    for row in rows:
+        if row["kind"] == "r" and set(row["columns"]) != set(expected[row["name"]].split()):
+            raise ValueError("incomplete_table_columns")
+    if read("SELECT count(*) FROM public.x_users WHERE username='admin' AND role=2") != "1":
+        raise ValueError("missing_admin")
+    if read("SELECT EXISTS (SELECT 1 FROM public.x_setting_items)") != "t":
+        raise ValueError("empty_settings")
+except (OSError, ValueError, KeyError, IndexError, TypeError, subprocess.TimeoutExpired) as exc:
+    known = {"tls_verification_failed", "database_client_failed", "schema_object_limit",
+             "unexpected_init_target", "initialization_requires_empty_schema",
+             "unexpected_objects", "empty_or_incomplete_schema", "incomplete_table_columns",
+             "missing_admin", "empty_settings"}
+    reason = ("database_client_timeout" if isinstance(exc, subprocess.TimeoutExpired) else
+              "database_client_os_error" if isinstance(exc, OSError) else
+              str(exc) if isinstance(exc, ValueError) and str(exc) in known else
+              "unexpected_preflight_state")
+    print("OpenList PostgreSQL read-only preflight failed; initialization refused", file=sys.stderr)
     print("OpenList preflight reason: " + reason, file=sys.stderr)
     sys.exit(1)
-print("OpenList MySQL read-only preflight passed")
-PY
-printf 'OpenList config and MySQL preflight: %ds\n' "$((SECONDS - startup_started))"
-unset OPENLIST_DATABASE_URI OPENLIST_DATABASE_CA
+print("OpenList PostgreSQL read-only preflight passed")
+PREFLIGHT
+}
+preflight_mode "$initialize_empty"
+printf 'OpenList config and PostgreSQL preflight: %ds\n' "$((SECONDS - startup_started))"
+unset OPENLIST_DATABASE_URI
 export OPENLIST_ADMIN_PASSWORD="$SESSION_SERVICE_PASSWORD"
 unset SESSION_SERVICE_PASSWORD
 
@@ -114,21 +151,25 @@ if ! docker image inspect "$image" >/dev/null 2>&1; then
   fi
 fi
 printf 'OpenList pinned image acquisition: %ds\n' "$((SECONDS - image_started))"
-# Existing persistent MySQL admin passwords are never changed by a Session.
+# Existing persistent PostgreSQL admin passwords are never changed by a Session.
 # Password recovery is explicit; the reset workflow serializes against Sessions.
-if [[ "$reset_admin" == true ]]; then
+if [[ "$reset_admin" == true || "$initialize_empty" == true ]]; then
   admin_started=$SECONDS
-  # The official CLI bootstraps MySQL; suppress all diagnostics containing Secrets.
+  # The official CLI bootstraps PostgreSQL; suppress all diagnostics containing Secrets.
   if ! docker run --rm --user "$(id -u):$(id -g)" \
       --mount "$mount" --env OPENLIST_ADMIN_PASSWORD \
-      --env 'SSL_CERT_FILE=/opt/openlist/data/database-ca.pem' \
       --entrypoint /bin/sh "$image" -c \
       './openlist admin set "$OPENLIST_ADMIN_PASSWORD" >/dev/null 2>&1' \
       >/dev/null 2>&1; then
     echo 'OpenList admin password reset failed' >&2
     exit 1
   fi
-  printf 'OpenList one-time admin password reset: %ds\n' "$((SECONDS - admin_started))"
+  if [[ "$initialize_empty" == true ]]; then
+    preflight_mode false
+    printf 'OpenList native empty-schema initialization: %ds\n' "$((SECONDS - admin_started))"
+  else
+    printf 'OpenList one-time admin password reset: %ds\n' "$((SECONDS - admin_started))"
+  fi
 fi
 service_started=$SECONDS
 
@@ -137,7 +178,6 @@ docker run --detach --rm --name session-openlist \
   --publish 127.0.0.1:5244:5244 \
   --mount "$mount" \
   --env OPENLIST_ADMIN_PASSWORD \
-  --env 'SSL_CERT_FILE=/opt/openlist/data/database-ca.pem' \
   "$image" >/dev/null
 printf 'OpenList container launch: %ds\n' "$((SECONDS - service_started))"
 http_started=$SECONDS

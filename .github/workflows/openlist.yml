@@ -67,7 +67,6 @@ jobs:
         env:
           SESSION_SERVICE_PASSWORD: ${{ secrets.SESSION_SERVICE_PASSWORD }}
           OPENLIST_DATABASE_URI: ${{ secrets.OPENLIST_DATABASE_URI }}
-          OPENLIST_DATABASE_CA: ${{ secrets.OPENLIST_DATABASE_CA }}
         run: bash .github/scripts/start-openlist.sh
       - name: Start public Quick Tunnel and verify OpenList API
         shell: bash
