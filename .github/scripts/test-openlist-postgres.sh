@@ -64,12 +64,8 @@ reject() {
 count_tables() { db "SELECT count(*) FROM pg_tables WHERE schemaname='public'"; }
 reject empty_or_incomplete_schema
 reject empty_or_incomplete_schema --reset-admin
-reject unexpected_init_target --initialize-empty
-export OPENLIST_INIT_EXPECTED_HOST="$gateway"
-export OPENLIST_INIT_EXPECTED_PORT=5437
 test "$(count_tables)" = 0
 db 'CREATE TABLE public.unrelated_ci_guard (id int)'
-reject initialization_requires_empty_schema --initialize-empty
 reject unexpected_objects
 test "$(count_tables)" = 1
 db 'DROP TABLE public.unrelated_ci_guard'
@@ -83,14 +79,14 @@ db 'DROP TABLE public.x_users'
 db 'CREATE SEQUENCE public.unrelated_sequence'
 reject unexpected_objects
 db 'DROP SEQUENCE public.unrelated_sequence'
-# Explicit first run, not implicit Session startup.
-bash .github/scripts/start-openlist.sh --initialize-empty >"$tmp/bootstrap.log" 2>&1 || { cat "$tmp/bootstrap.log"; exit 1; }
-grep -F "OpenList native empty-schema initialization:" "$tmp/bootstrap.log"
-grep -F "OpenList admin login validated" "$tmp/bootstrap.log"
+# Only a disposable CI fixture can bootstrap a database; the runtime cannot.
+python3 .github/scripts/openlist-db-config.py "$RUNNER_TEMP/openlist-data/config.json"
+docker run --rm --user "$(id -u):$(id -g)" \
+  --mount "type=bind,source=$RUNNER_TEMP/openlist-data,target=/opt/openlist/data" \
+  --env "OPENLIST_ADMIN_PASSWORD=$SESSION_SERVICE_PASSWORD" --entrypoint /bin/sh "$image" \
+  -c './openlist admin set "$OPENLIST_ADMIN_PASSWORD"' >"$tmp/bootstrap.log" 2>&1
 test "$(count_tables)" = 8
-command docker rm -f session-openlist >/dev/null
 rm -f "$RUNNER_TEMP/openlist-data/config.json"
-reject initialization_requires_empty_schema --initialize-empty
 # A table with a missing column is partial even if all eight names exist.
 db 'ALTER TABLE public.x_meta DROP COLUMN header'
 reject incomplete_table_columns

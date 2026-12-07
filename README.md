@@ -106,18 +106,12 @@ require separate evidence and authorization.
 
 ### OpenList startup
 
-On a dedicated fresh Neon database, dispatch `openlist-admin-reset` explicitly on
-`main` with `INITIALIZE_OPENLIST_POSTGRES` after deploying the PostgreSQL
-implementation. It reuses the existing `OPENLIST_DATABASE_URI` and
-`SESSION_SERVICE_PASSWORD` secrets and the native pinned-image admin command.
-The init path requires the exact Neon Direct hostname, database and role, and
-an empty public schema; it rejects retries, nonempty or partial targets.
-`RESET_OPENLIST_ADMIN` remains separate for explicit administrator recovery.
-Both modes share the normal Session concurrency lock.
-
-Ordinary OpenList Sessions never initialize empty databases. Their read-only
-PostgreSQL guard uses verified TLS to check the expected relations and column
-types, existing administrator and nonempty settings.
+The one-time new-database initialization has completed; its explicit init mode
+and dedicated Neon hostname have been retired. Ordinary OpenList Sessions
+and explicit `RESET_OPENLIST_ADMIN` recovery never initialize an empty
+database. Both share the existing database concurrency lock. A read-only
+PostgreSQL guard with verified TLS checks expected relations, column types,
+the administrator and nonempty settings.
 Logs report fixed preflight reason codes and available PostgreSQL SQLSTATE
 without printing connection details. Startup logs
 separate database preflight, image acquisition,
