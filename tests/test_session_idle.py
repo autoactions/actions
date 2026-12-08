@@ -459,8 +459,9 @@ class SessionIdleTests(unittest.TestCase):
             self.assertIsNone(idle.ssh_journal_activity(since, until))
         self.assertEqual(run.call_count, 2)
         probe_args, args = [call.args[0] for call in run.call_args_list]
-        self.assertEqual(probe_args[:3], ["journalctl", "--boot", "--lines=1"])
+        self.assertEqual(probe_args[:4], ["journalctl", "--system", "--boot", "--lines=1"])
         self.assertNotIn("--quiet", args)
+        self.assertIn("--system", args)
         self.assertEqual(args[0], "journalctl")
         self.assertIn("--boot", args)
         self.assertIn("--since", args)
