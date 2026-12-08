@@ -204,6 +204,74 @@ class SessionIdleTests(unittest.TestCase):
              mock.patch.object(idle,'prepare_idle_stop',return_value=True):
             self.assertEqual(idle.hold_until(1000+2000,1000*1000),'idle')
             self.assertGreaterEqual(clock.now,1010+1800)
+
+    def test_idle_clock_restarts_when_observed_ssh_busy_or_unknown_clears(self):
+        for initial in ("busy", "unknown"):
+            with self.subTest(initial=initial):
+                clock = Clock(1000)
+                state = lambda: initial if clock.now < 1020 else "clear"
+                with mock.patch.dict(os.environ, {"SESSION_IDLE_MINUTES": "1",
+                                                   "SESSION_TAILSCALE_HOSTNAME": "session-ubuntu"}), \
+                     mock.patch.object(idle.time, "time", clock.time), \
+                     mock.patch.object(idle.time, "sleep", clock.sleep), \
+                     mock.patch.object(idle, "known_bootstrap_failure", return_value=False), \
+                     mock.patch.object(idle, "reviewed_runner", return_value=True), \
+                     mock.patch.object(idle, "read_agent", return_value={"state": "idle", "last_activity_ms": None}), \
+                     mock.patch.object(idle, "ssh_state", side_effect=state), \
+                     mock.patch.object(idle, "ssh_journal_activity", return_value=None), \
+                     mock.patch.object(idle, "prepare_idle_stop", return_value=True) as stop:
+                    self.assertEqual(idle.hold_until(3000, 1_000_000), "idle")
+                    self.assertEqual(clock.now, 1080)
+                    stop.assert_called_once_with(1_020_000, 1_080_000, False)
+
+    def test_short_ssh_activity_between_samples_restarts_idle_clock_from_journal(self):
+        clock = Clock(1000)
+        with mock.patch.dict(os.environ, {"SESSION_IDLE_MINUTES": "1",
+                                           "SESSION_TAILSCALE_HOSTNAME": "session-ubuntu"}), \
+             mock.patch.object(idle.time, "time", clock.time), \
+             mock.patch.object(idle.time, "sleep", clock.sleep), \
+             mock.patch.object(idle, "known_bootstrap_failure", return_value=False), \
+             mock.patch.object(idle, "reviewed_runner", return_value=True), \
+             mock.patch.object(idle, "read_agent", return_value={"state": "idle", "last_activity_ms": None}), \
+             mock.patch.object(idle, "ssh_state", return_value="clear"), \
+             mock.patch.object(idle, "ssh_journal_activity", side_effect=[1_050_000, None, None]), \
+             mock.patch.object(idle, "prepare_idle_stop", return_value=True) as stop:
+            self.assertEqual(idle.hold_until(3000, 1_000_000), "idle")
+            self.assertEqual(clock.now, 1110)
+            stop.assert_called_once_with(1_050_000, 1_110_000, False)
+
+    def test_journal_read_failure_retries_without_restarting_the_idle_window(self):
+        clock = Clock(1000)
+        with mock.patch.dict(os.environ, {"SESSION_IDLE_MINUTES": "1",
+                                           "SESSION_TAILSCALE_HOSTNAME": "session-ubuntu"}), \
+             mock.patch.object(idle.time, "time", clock.time), \
+             mock.patch.object(idle.time, "sleep", clock.sleep), \
+             mock.patch.object(idle, "known_bootstrap_failure", return_value=False), \
+             mock.patch.object(idle, "reviewed_runner", return_value=True), \
+             mock.patch.object(idle, "read_agent", return_value={"state": "idle", "last_activity_ms": None}), \
+             mock.patch.object(idle, "ssh_state", return_value="clear"), \
+             mock.patch.object(idle, "ssh_journal_activity", side_effect=[idle.JournalEvidenceUnavailable(), None, None]), \
+             mock.patch.object(idle, "prepare_idle_stop", return_value=True) as stop:
+            self.assertEqual(idle.hold_until(3000, 1_000_000), "idle")
+            self.assertEqual(clock.now, 1070)
+            stop.assert_called_once_with(1_000_000, 1_070_000, False)
+
+    def test_final_journal_read_failure_retries_without_restarting_the_idle_window(self):
+        clock = Clock(1000)
+        with mock.patch.dict(os.environ, {"SESSION_IDLE_MINUTES": "1",
+                                           "SESSION_TAILSCALE_HOSTNAME": "session-ubuntu"}), \
+             mock.patch.object(idle.time, "time", clock.time), \
+             mock.patch.object(idle.time, "sleep", clock.sleep), \
+             mock.patch.object(idle, "known_bootstrap_failure", return_value=False), \
+             mock.patch.object(idle, "reviewed_runner", return_value=True), \
+             mock.patch.object(idle, "read_agent", return_value={"state": "idle", "last_activity_ms": None}), \
+             mock.patch.object(idle, "ssh_state", return_value="clear"), \
+             mock.patch.object(idle, "ssh_journal_activity", return_value=None), \
+             mock.patch.object(idle, "prepare_idle_stop",
+                               side_effect=[idle.JournalEvidenceUnavailable(), True]) as stop:
+            self.assertEqual(idle.hold_until(2000, 1_000_000), "idle")
+            self.assertEqual(clock.now, 1070)
+            self.assertEqual(stop.call_count, 2)
     def test_unknown_agent_never_causes_early_stop(self):
         clock=Clock(1000)
         with mock.patch.object(idle.time,'time',clock.time), mock.patch.object(idle.time,'sleep',clock.sleep), \
@@ -350,6 +418,88 @@ class SessionIdleTests(unittest.TestCase):
             with self.subTest(args=args,final=final),mock.patch.object(idle.subprocess,'run',
                 return_value=mock.Mock(stdout=args)),mock.patch.object(idle.getpass,'getuser',return_value=user):
                 self.assertEqual(idle.ssh_state(final),expected)
+
+    def test_ssh_journal_uses_only_current_user_events_from_sshd_processes(self):
+        import json
+        since = 1_700_000_000_000
+        until = since + 60_000
+        records = [
+            {"_COMM": "sshd", "__REALTIME_TIMESTAMP": str((since + 10_000) * 1000),
+             "MESSAGE": "Accepted password for runner from 192.0.2.5 port 4000 ssh2"},
+            {"_COMM": "sshd-session", "_SYSTEMD_UNIT": "session-8.scope",
+             "__REALTIME_TIMESTAMP": str((since + 20_000) * 1000),
+             "MESSAGE": "pam_unix(sshd:session): session opened for user runner(uid=1001) by (uid=0)"},
+            {"_COMM": "sshd", "__REALTIME_TIMESTAMP": str((since + 50_000) * 1000),
+             "MESSAGE": "pam_unix(sshd:session): session closed for user runner"},
+            {"_COMM": "sshd", "__REALTIME_TIMESTAMP": str((since + 55_000) * 1000),
+             "MESSAGE": "Accepted password for another-user from 192.0.2.8 port 4100 ssh2"},
+            {"_COMM": "sshd", "__REALTIME_TIMESTAMP": str((since + 58_000) * 1000),
+             "MESSAGE": "Failed password for runner from 192.0.2.9 port 4200 ssh2"},
+            {"_COMM": "cron", "__REALTIME_TIMESTAMP": str((since + 59_000) * 1000),
+             "MESSAGE": "Accepted password for runner from 192.0.2.10 port 4300 ssh2"},
+            {"_COMM": "sshd", "__REALTIME_TIMESTAMP": str((since + 59_500) * 1000),
+             "MESSAGE": "pam_unix(sshd:session): session closed for user runner2"},
+            {"_COMM": "sshd", "__REALTIME_TIMESTAMP": str((until + 1) * 1000),
+             "MESSAGE": "Accepted password for runner from 192.0.2.11 port 4400 ssh2"},
+        ]
+        with mock.patch.object(idle.getpass, "getuser", return_value="runner"), \
+             mock.patch.object(idle.subprocess, "run", return_value=mock.Mock(
+                 stdout="\n".join(json.dumps(record) for record in records), stderr="")):
+            self.assertEqual(idle.ssh_journal_activity(since, until), since + 50_000)
+
+    def test_ssh_journal_read_failure_is_unknown_and_query_is_time_bounded(self):
+        since = 1_700_000_000_000
+        until = since + 60_000
+        with mock.patch.object(idle.subprocess, "run", return_value=mock.Mock(stdout="", stderr="")) as run:
+            self.assertIsNone(idle.ssh_journal_activity(since, until))
+        args = run.call_args.args[0]
+        self.assertEqual(args[0], "journalctl")
+        self.assertIn("--boot", args)
+        self.assertIn("--since", args)
+        self.assertIn("--until", args)
+        self.assertIn("_COMM=sshd", args)
+        self.assertIn("_COMM=sshd-session", args)
+        self.assertNotIn("sudo", args)
+        with mock.patch.object(idle.subprocess, "run", side_effect=PermissionError):
+            with self.assertRaises(idle.JournalEvidenceUnavailable):
+                idle.ssh_journal_activity(since, until)
+        with mock.patch.object(idle.subprocess, "run", return_value=mock.Mock(
+                stdout="", stderr="No journal files were opened due to insufficient permissions.")):
+            with self.assertRaises(idle.JournalEvidenceUnavailable):
+                idle.ssh_journal_activity(since, until)
+
+    def test_final_idle_freeze_rechecks_journal_after_ssh_ingress_stops(self):
+        events = []
+        current = int(idle.time.time() * 1000)
+        def exchange(command):
+            events.append(command)
+            return "ready" if command == "idle-freeze" else "released"
+        with mock.patch.dict(os.environ, {"SESSION_IDLE_MINUTES": "1",
+                                           "SESSION_TAILSCALE_HOSTNAME": "session-ubuntu"}), \
+             mock.patch.object(idle, "fixed_ubuntu_runner", return_value=True), \
+             mock.patch.object(idle, "exchange", side_effect=exchange), \
+             mock.patch.object(idle, "read_agent", return_value={"state": "idle", "last_activity_ms": None}), \
+             mock.patch.object(idle, "stop_ssh_ingress", side_effect=lambda: events.append("ssh-stop") or True), \
+             mock.patch.object(idle, "restore_ssh_ingress", side_effect=lambda: events.append("ssh-restore") or True), \
+             mock.patch.object(idle, "ssh_state", return_value="clear"), \
+             mock.patch.object(idle, "ssh_journal_activity",
+                               side_effect=lambda *_: events.append("journal") or current - 1000):
+            self.assertFalse(idle.prepare_idle_stop(1_000_000, 2_000_000, False))
+        self.assertLess(events.index("ssh-stop"), events.index("journal"))
+        self.assertLess(events.index("journal"), events.index("ssh-restore"))
+        self.assertIn("release", events)
+
+    def test_snapshot_stop_does_not_require_ssh_journal_evidence(self):
+        with mock.patch.dict(os.environ, {"SESSION_IDLE_MINUTES": "1",
+                                           "SESSION_TAILSCALE_HOSTNAME": "session-ubuntu"}), \
+             mock.patch.object(idle, "fixed_ubuntu_runner", return_value=True), \
+             mock.patch.object(idle, "exchange", return_value="ready"), \
+             mock.patch.object(idle, "read_agent", return_value={"state": "idle", "last_activity_ms": None}), \
+             mock.patch.object(idle, "stop_ssh_ingress", return_value=True), \
+             mock.patch.object(idle, "ssh_state", return_value="clear"), \
+             mock.patch.object(idle, "ssh_journal_activity") as journal:
+            self.assertTrue(idle.prepare_idle_stop(1_000_000, 2_000_000, False, snapshot=True))
+            journal.assert_not_called()
 
     def test_agent_snapshot_identity_age_and_permissions_are_not_guessed(self):
         import json,os

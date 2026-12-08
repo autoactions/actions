@@ -77,6 +77,16 @@ HKDF-SHA256. New `aead2` entries are restored first, with `aead1` entries as a
 read-and-migrate fallback after a verified normal close. Missing or inconsistent
 key inputs disable only the Cache, and the Session can still start.
 
+### Ubuntu Session idle return (Spec #187)
+
+The fixed Ubuntu Runner preserves the existing 30-minute idle threshold and
+300-minute hard limit. Successful authenticated SSH commands refresh the idle
+window even when a short command starts and ends between Hold samples. Hold
+checks only the current boot's bounded SSH/PAM journal records when an automatic
+idle stop is due; current SSH connections remain protected by the existing
+process check. If the journal cannot be read, that idle-stop candidate is
+deferred and retried on the existing check cycle.
+
 ### Ubuntu Session normal stop (Spec #155)
 
 When authorized to end a fixed Ubuntu Session, submit one short RCA Shell

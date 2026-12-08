@@ -57,6 +57,8 @@ jobs:
           test "$(id -un)" = runner
           test -x /usr/sbin/sshd
           grep -Eq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config.d/\*\.conf' /etc/ssh/sshd_config
+      - name: Verify isolated password SSH events are readable from the Runner journal
+        run: python3 tests/smoke_ubuntu_ssh_journal.py
       - name: Parse Windows SSH configuration script
         shell: pwsh
         run: |

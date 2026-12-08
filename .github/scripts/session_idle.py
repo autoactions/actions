@@ -10,6 +10,7 @@ import struct
 import subprocess
 import tempfile
 import time
+from datetime import datetime, timezone
 
 def idle_timeout_ms():
     """Validate the Ubuntu Session idle threshold (1-300 minutes)."""
@@ -30,6 +31,11 @@ def reviewed_runner(workflow="ubuntu"):
             and os.getenv("ATTEMPT_ID")
             and os.getenv("GITHUB_RUN_ID", "").isdecimal()
             and os.getenv("GITHUB_RUN_ATTEMPT", "").isdecimal())
+
+
+def fixed_ubuntu_runner():
+    return (reviewed_runner()
+            and os.getenv("SESSION_TAILSCALE_HOSTNAME") == "session-ubuntu")
 
 
 def private_object(file, kind, mode):
@@ -267,6 +273,51 @@ def ssh_state(final=False):
         return "unknown"
 
 
+class JournalEvidenceUnavailable(RuntimeError):
+    """The current automatic-idle candidate could not read usable SSH evidence."""
+
+
+def ssh_journal_activity(since_ms, until_ms):
+    """Return the latest authenticated current-user SSH event in the current boot."""
+    try:
+        since = datetime.fromtimestamp(since_ms / 1000, timezone.utc).isoformat()
+        until = datetime.fromtimestamp(until_ms / 1000, timezone.utc).isoformat()
+        result = subprocess.run(
+            ["journalctl", "--boot", "--since", since, "--until", until,
+             "--output=json", "--no-pager", "--quiet", "_COMM=sshd", "+", "_COMM=sshd-session"],
+            capture_output=True, text=True, check=True, timeout=5,
+        )
+        if result.stderr.strip():
+            raise JournalEvidenceUnavailable("SSH activity journal returned a warning")
+        username = getpass.getuser()
+        latest = None
+        for line in result.stdout.splitlines():
+            record = json.loads(line)
+            if not isinstance(record, dict):
+                raise ValueError("invalid journal record")
+            if record.get("_COMM") not in ("sshd", "sshd-session"):
+                continue
+            message = record.get("MESSAGE", "")
+            if not isinstance(message, str):
+                raise ValueError("invalid SSH journal message")
+            is_auth = message.startswith("Accepted ") and f" for {username} from " in message
+            is_open = (f"session opened for user {username}(" in message
+                       or f"session opened for user {username} by " in message)
+            is_close = re.search(
+                rf"session closed for user {re.escape(username)}(?:$|[ .,(])", message
+            ) is not None
+            if not (is_auth or is_open or is_close):
+                continue
+            timestamp = int(record["__REALTIME_TIMESTAMP"]) // 1000
+            if since_ms <= timestamp <= until_ms:
+                latest = timestamp if latest is None else max(latest, timestamp)
+        return latest
+    except (OSError, subprocess.SubprocessError, UnicodeError, ValueError, TypeError,
+            KeyError, OverflowError, AttributeError):
+        # Never leak journal messages or make a read/parse failure look like no activity.
+        raise JournalEvidenceUnavailable("SSH activity journal is unavailable") from None
+
+
 def systemctl(*args):
     return subprocess.run(["sudo", "-n", "systemctl", *args],
                           capture_output=True, check=True, timeout=15)
@@ -360,6 +411,7 @@ def prepare_idle_stop(ready_ms, now_ms, known_failure, *, snapshot=False):
     freeze_attempted = False
     ssh_touched = False
     gui_touched = False
+    journal_checked = False
     with_gui = gui_present()
     success = False
     try:
@@ -391,6 +443,12 @@ def prepare_idle_stop(ready_ms, now_ms, known_failure, *, snapshot=False):
                 fresh = read_agent()
                 if not fresh or fresh["state"] != "idle" or gui_operation("connection_state") != "clear":
                     return False
+                if not snapshot and fixed_ubuntu_runner():
+                    activity = ssh_journal_activity(ready_ms, int(time.time() * 1000))
+                    journal_checked = True
+                    if (activity is not None
+                            and int(time.time() * 1000) - max(ready_ms, activity) < idle_ms):
+                        return False
                 if not close_browser_access():
                     return False
                 # The GUI is frozen and the ingress is confirmed closed.
@@ -416,6 +474,11 @@ def prepare_idle_stop(ready_ms, now_ms, known_failure, *, snapshot=False):
         if not ssh_touched:
             ssh_touched = True  # Restore even after a partially successful stop.
             if not stop_ssh_ingress() or ssh_state(final=True) != "clear":
+                return False
+        if not snapshot and not journal_checked and fixed_ubuntu_runner():
+            activity = ssh_journal_activity(ready_ms, int(time.time() * 1000))
+            if (activity is not None
+                    and int(time.time() * 1000) - max(ready_ms, activity) < idle_ms):
                 return False
         if not known_failure:
             fresh = read_agent()
@@ -465,16 +528,21 @@ def hold_until(end_sec, ready_ms):
     failed = known_bootstrap_failure()
     last_busy_ms = ready_ms
     snapshot_attempted = False
-    previous_gui = "clear"
+    previous_busy = False
+    journal_unavailable = False
     handled = set()
     while time.time() < end_sec:
         now_ms = int(time.time() * 1000)
         agent = {"state": "idle", "last_activity_ms": None} if failed else read_agent()
         ssh = ssh_state()
         gui = gui_operation("connection_state")
-        if previous_gui != "clear":
-            last_busy_ms = now_ms  # conservative disconnect observation time
-        previous_gui = gui
+        observed_busy = (agent is None or agent["state"] != "idle"
+                         or ssh != "clear" or gui != "clear")
+        if observed_busy or previous_busy:
+            # Start the full quiet window at the first observation that all
+            # existing activity signals have returned to clear.
+            last_busy_ms = now_ms
+        previous_busy = observed_busy
         # Reserve a bounded portion of the existing hard lifetime for a
         # normal close and save. Never cut short active Shell/SSH/MCP work.
         snapshot_due = (not snapshot_attempted and not failed and agent is not None and ssh == "clear" and gui == "clear"
@@ -486,6 +554,22 @@ def hold_until(end_sec, ready_ms):
             last_busy_ms = now_ms
         idle_due = (agent is not None and agent["state"] == "idle" and ssh == "clear" and gui == "clear"
                     and now_ms - max(ready_ms, last_busy_ms, agent["last_activity_ms"] or ready_ms) >= idle_ms)
+        if idle_due and fixed_ubuntu_runner():
+            try:
+                activity = ssh_journal_activity(max(ready_ms, last_busy_ms), now_ms)
+            except JournalEvidenceUnavailable:
+                idle_due = False
+                if not journal_unavailable:
+                    print("::warning::Session idle-stop journal evidence unavailable; retrying", flush=True)
+                    journal_unavailable = True
+            else:
+                if journal_unavailable:
+                    print("Session idle-stop journal evidence recovered", flush=True)
+                    journal_unavailable = False
+                if activity is not None:
+                    last_busy_ms = max(last_busy_ms, activity)
+                    idle_due = (now_ms - max(ready_ms, last_busy_ms,
+                                              agent["last_activity_ms"] or ready_ms) >= idle_ms)
         requests = []
         try:
             requests = ready_stop_requests(handled, end_sec, agent, ssh, gui)
@@ -500,6 +584,7 @@ def hold_until(end_sec, ready_ms):
             print("::warning::Normal stop request receipt unconfirmed; no request executed", flush=True)
             requests = []
         if requests or idle_due or snapshot_due:
+            journal_deferred = False
             try:
                 if requests:
                     if prepare_idle_stop(ready_ms, now_ms, failed, snapshot=True):
@@ -519,6 +604,11 @@ def hold_until(end_sec, ready_ms):
                 # Security boundary takes precedence over the remaining lifetime.
                 print(f"::error::{error}; normal job cleanup follows", flush=True)
                 raise
+            except JournalEvidenceUnavailable:
+                journal_deferred = True
+                if not journal_unavailable:
+                    print("::warning::Session idle-stop journal evidence unavailable; retrying", flush=True)
+                    journal_unavailable = True
             except IdleRecoveryError as error:
                 if requests:
                     stop_receipt(requests, "blocked", "recovery-unconfirmed")
@@ -533,7 +623,8 @@ def hold_until(end_sec, ready_ms):
                 if requests:
                     stop_receipt(requests, "blocked", "freeze-unconfirmed")
                 # Unknown local state is not evidence for early stop.
-            last_busy_ms = int(time.time() * 1000)
+            if not journal_deferred:
+                last_busy_ms = int(time.time() * 1000)
         time.sleep(min(10, max(0, end_sec - time.time())))
     return "deadline"
 
