@@ -584,6 +584,7 @@ def hold_until(end_sec, ready_ms):
             print("::warning::Normal stop request receipt unconfirmed; no request executed", flush=True)
             requests = []
         if requests or idle_due or snapshot_due:
+            journal_deferred = False
             try:
                 if requests:
                     if prepare_idle_stop(ready_ms, now_ms, failed, snapshot=True):
@@ -604,6 +605,7 @@ def hold_until(end_sec, ready_ms):
                 print(f"::error::{error}; normal job cleanup follows", flush=True)
                 raise
             except JournalEvidenceUnavailable:
+                journal_deferred = True
                 if not journal_unavailable:
                     print("::warning::Session idle-stop journal evidence unavailable; retrying", flush=True)
                     journal_unavailable = True
@@ -621,7 +623,8 @@ def hold_until(end_sec, ready_ms):
                 if requests:
                     stop_receipt(requests, "blocked", "freeze-unconfirmed")
                 # Unknown local state is not evidence for early stop.
-            last_busy_ms = int(time.time() * 1000)
+            if not journal_deferred:
+                last_busy_ms = int(time.time() * 1000)
         time.sleep(min(10, max(0, end_sec - time.time())))
     return "deadline"
 
