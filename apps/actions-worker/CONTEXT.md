@@ -2,7 +2,7 @@
 
 A single Cloudflare Worker exposes a build-time Action catalog through the private `ACTIONS` Service Binding. The authoritative action names, manifests, schemas and handlers are in the worker source. There is no dynamic provider registry or public general-purpose action endpoint.
 
-Workflow MCP owns orchestration, Published Plans, approvals, D1 reservations, admission and cancellation. This Provider executes the reviewed effect only for a matching Action identity and contract, binding the actual Provider deployment identity to the invocation. The current catalog includes Bark, Dub, EnvShare, Email and a non-side-effect diagnostic; retired Weixin and Litterbox actions are not available for new execution.
+Workflow MCP owns orchestration, Published Plans, approvals, D1 reservations, admission and cancellation. This Provider executes the reviewed effect only for a matching Action identity and contract, binding the actual Provider deployment identity to the invocation. The current catalog includes only Bark and Email. Dub, EnvShare, Diagnostic, Weixin and Litterbox are retired from new execution.
 
 Changing authorization-relevant behavior, side effects or output semantics requires a new reviewed contract/grant, even if the JSON schema is unchanged. A compatible deployment may change the Worker Version, but must not bypass the runtime identity check. Reserved, Unknown or otherwise indeterminate external effects must never be replayed automatically.
 

@@ -68,6 +68,6 @@ test('reviewed provider errors retain only exact code and uncertainty',async()=>
  }
  const f=fixture();
  assert.equal((await f.invoke(input) as any).error_code,'email_not_configured');
- assert.equal((await f.api.listActions()).length,5);
- assert.equal((await f.api.getContract('diagnostic.ping')).deployment_id,version);
+ assert.equal((await f.api.listActions()).length,2);
+ assert.equal((await f.api.getContract('email.send')).deployment_id,version);
 });
