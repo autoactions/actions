@@ -36,7 +36,7 @@ permissions:
 jobs:
   download:
     runs-on: ubuntu-latest
-    environment: download
+    # OIDC identity is pinned directly; a GitHub Environment is not required.
     timeout-minutes: 330
     steps:
       - name: Checkout pinned dispatched revision

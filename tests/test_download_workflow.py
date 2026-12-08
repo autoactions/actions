@@ -31,7 +31,7 @@ class DownloadWorkflowTests(unittest.TestCase):
         for field in ("attempt_id", "dispatch_id", "capability_id", "batch_json"):
             self.assertEqual(1, YAML.count("      " + field + ":\n"))
         self.assertEqual(1, YAML.count("    runs-on: ubuntu-latest"))
-        self.assertIn("    environment: download\n", YAML)
+        self.assertNotRegex(YAML, r"(?m)^\s*environment\s*:")
         self.assertIn("    timeout-minutes: 330\n", YAML)
         self.assertIn("WORKFLOW_ACTION_TYPE: task", YAML)
         self.assertIn("id-token: write", YAML)

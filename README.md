@@ -114,12 +114,15 @@ startup work within the existing budgets; failure does not prevent Ready.
 Only the four post-Claim activation/execution steps reference repository
 Secret `RCLONE_CONFIG` (raw multiline content). The Owner provisions a valid
 rclone config in the actual executor, retaining the configured Download remote
-name and destination compatibility. Exact equality with the former
-`DOWNLOAD_RCLONE_CONFIG` secret is not required. The old Environment Secret is
-no longer consumed by current workflows and may be retired after successful
-Download E2E and Owner approval. Interactive shells receive only a
-private config-file path; Session cleanup removes the private config directory,
-including temporary files and token-refresh backups.
+name and destination compatibility. `DOWNLOAD_REMOTE_PATH` is a repository
+Variable. The former Environment Secret `DOWNLOAD_RCLONE_CONFIG` was retired
+by the Owner after the successful Download E2E; it is no longer consumed.
+The Download job does not bind a GitHub Environment. Its OIDC Claim continues
+to verify the exact repository identity, workflow/ref/SHA, physical Run and
+dispatch event; the active verifier does not depend on an Environment claim.
+Interactive shells receive only a private config-file path; Session cleanup
+removes the private config directory, including temporary files and token-refresh
+backups.
 Download retains its isolated uploader-only mount and remote/path controls.
 Cloud permissions are enforced by the provider, not by a client-side directory
 ACL; reusing the credential does not establish read-only access. Chrome and

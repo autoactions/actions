@@ -16,7 +16,9 @@ WORKFLOW = (ROOT / ".github/workflows/download.yml").read_text()
 
 class DownloadRunnerContractTests(unittest.TestCase):
     def test_candidate_wired_to_unpublished_physical_task(self):
-        self.assertIn("    environment: download", WORKFLOW)
+        self.assertNotRegex(WORKFLOW, r"(?m)^\s*environment\s*:")
+        self.assertIn("id-token: write", WORKFLOW)
+        self.assertIn("WORKFLOW_ACTION_CLAIM_URL: ${{ vars.WORKFLOW_ACTION_CLAIM_URL }}", WORKFLOW)
         self.assertIn("download-runner.sh", WORKFLOW)
         self.assertIn("session_action.py claim", WORKFLOW)
         self.assertNotIn("Block unverified download and cloud writes", WORKFLOW)
