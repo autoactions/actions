@@ -237,6 +237,80 @@ fs.writeFileSync(destination, Buffer.concat([
                                                key_material=self.key_value), "restored")
         self.assertEqual((restored / "Default/Cookies").read_bytes(), body)
 
+    def test_legacy_snapshot_migrates_after_normal_close_and_restores_next_run(self):
+        from unittest.mock import patch
+
+        output = self.root / "output"
+        env = {"RUNNER_TEMP": str(self.root), "GITHUB_OUTPUT": str(output),
+               "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
+               "GITHUB_WORKFLOW": "ubuntu", "GITHUB_REPOSITORY": "autoactions/github-actions",
+               "ATTEMPT_ID": "11111111-1111-4111-8111-111111111111",
+               "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1",
+               "SESSION_TAILSCALE_HOSTNAME": "session-ubuntu", "CACHE_RESTORE_OUTCOME": "success"}
+        with patch.dict(os.environ, env):
+            self.set_key_env()
+            cache.session_cache("prepare")
+            self.assertIn("enabled=1", output.read_text())
+            _, _, storage = cache.session_paths()
+            encrypted = storage / "profile.enc"
+
+            raw, compressed = self.root / "legacy-run.tar", self.root / "legacy-run.tar.zst"
+            with tarfile.open(raw, "w", format=tarfile.PAX_FORMAT, dereference=False) as archive:
+                archive.add(self.profile, arcname="profile",
+                            filter=lambda member: cache.profile_member(member, self.profile))
+            cache.zstd(raw, compressed)
+            self.seal_legacy(compressed, encrypted, self.scope)
+            legacy = encrypted.read_bytes()
+            legacy_header_length = int.from_bytes(legacy[:4], "big")
+            self.assertEqual(json.loads(legacy[4:4 + legacy_header_length])["format"],
+                             "rca-ubuntu-browser-cache-1")
+
+            self.set_key_env()
+            with patch.object(cache, "chrome_version", return_value=(158, 0, 8127, 36)):
+                cache.session_cache("restore")
+            self.assertFalse(encrypted.exists())
+            _, root, _ = cache.session_paths()
+            restored_profile = root / "browser-profile"
+            for name, data in self.files.items():
+                if name == "Default/Cache/ordinary":
+                    self.assertFalse((restored_profile / name).exists())
+                else:
+                    self.assertEqual((restored_profile / name).read_bytes(), data)
+            marker = restored_profile.with_suffix(".clean-close")
+            self.assertEqual(marker.read_bytes(), b"closed\n")
+
+            with patch("session_idle.read_agent", return_value={"state": "idle"}), \
+                 patch("session_idle.ssh_state", return_value="clear"), \
+                 patch("session_idle.exchange", return_value="ready"), \
+                 patch("ubuntu_browser_gui.ManualBrowser.status", return_value={"state": "absent"}):
+                self.set_key_env()
+                cache.session_cache("save")
+            self.assertIn("saved=1", output.read_text())
+            migrated = encrypted.read_bytes()
+            header_length = int.from_bytes(migrated[:4], "big")
+            self.assertEqual(json.loads(migrated[4:4 + header_length])["format"],
+                             "rca-ubuntu-browser-cache-2")
+
+            # Model the next physical Runner restoring the persisted ciphertext.
+            next_run = self.root / "next-run"
+            next_storage = next_run / "session-browser-cache"
+            next_storage.mkdir(parents=True, mode=0o700)
+            (next_storage / "profile.enc").write_bytes(migrated)
+            next_output = next_run / "output"
+            with patch.dict(os.environ, {"RUNNER_TEMP": str(next_run),
+                    "GITHUB_OUTPUT": str(next_output), "GITHUB_RUN_ID": "124",
+                    "ATTEMPT_ID": "22222222-2222-4222-8222-222222222222",
+                    "CACHE_RESTORE_OUTCOME": "success"}):
+                self.set_key_env()
+                with patch.object(cache, "chrome_version", return_value=(158, 0, 8127, 36)):
+                    cache.session_cache("restore")
+            _, next_root, _ = cache.session_paths()
+            next_profile = next_root / "browser-profile"
+            self.assertEqual((next_profile / "Default/Network/Cookies").read_bytes(),
+                             b"synthetic-cookie")
+            self.assertEqual((next_profile / "Default/IndexedDB/marker").read_bytes(),
+                             b"synthetic-indexeddb")
+
     def test_master_key_input_migration_validation(self):
         same = self.key_value.upper()
         cases = (
