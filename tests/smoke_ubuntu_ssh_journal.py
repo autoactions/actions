@@ -133,9 +133,12 @@ def main():
                 if state.stdout.strip() not in ("inactive", "failed", "unknown", ""):
                     raise RuntimeError("isolated sshd unit remained active after cleanup")
             if created_user:
-                run(["sudo", "-n", "userdel", username], check=False, timeout=10)
+                run(["sudo", "-n", "pkill", "-KILL", "-u", username], check=False, timeout=10)
+                deleted = run(["sudo", "-n", "userdel", "--force", username],
+                              check=False, timeout=10)
                 if run(["getent", "passwd", username], check=False).stdout.strip():
-                    raise RuntimeError("temporary SSH account remained after cleanup")
+                    reason = deleted.stderr.strip() or f"userdel exit status {deleted.returncode}"
+                    raise RuntimeError(f"temporary SSH account cleanup failed ({reason})")
 
 
 if __name__ == "__main__":
