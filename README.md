@@ -37,6 +37,16 @@ or failed save preserves the previous successful snapshot.
 Independent Chrome Session always uses a disposable /config, never the Ubuntu
 Profile. It can coexist with Ubuntu and occupies one of the existing four slots.
 
+The fixed Ubuntu Profile Cache uses the repository Secret `SESSION_CACHE_KEY`
+as its Session encryption master key. During migration, the Workflow falls back
+to `SESSION_BROWSER_CACHE_KEY` when the new Secret is absent; when both exist,
+the Cache is enabled only if their decoded key bytes match. Keep the old Secret
+as the source until an Owner can provision the new Secret with the same value.
+The encrypted Profile format derives a browser-specific AES-256-GCM key with
+HKDF-SHA256. New `aead2` entries are restored first, with `aead1` entries as a
+read-and-migrate fallback after a verified normal close. Missing or inconsistent
+key inputs disable only the Cache, and the Session can still start.
+
 ### Ubuntu Session normal stop (Spec #155)
 
 When authorized to end a fixed Ubuntu Session, submit one short RCA Shell

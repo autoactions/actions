@@ -12,7 +12,8 @@ import subprocess
 import tarfile
 import tempfile
 
-KEY_ENV = "SESSION_BROWSER_CACHE_KEY"
+KEY_ENV = "SESSION_CACHE_KEY"
+LEGACY_KEY_ENV = "SESSION_BROWSER_CACHE_KEY_LEGACY"
 CRYPTO = Path(__file__).with_name("session-browser-cache-crypto.mjs")
 
 
@@ -31,21 +32,29 @@ def private_directory(path):
 
 
 def key():
-    value = os.environ.get(KEY_ENV, "")
+    value = os.environ.pop(KEY_ENV, "")
+    legacy = os.environ.pop(LEGACY_KEY_ENV, "")
     if len(value) != 64 or any(c not in "0123456789abcdefABCDEF" for c in value):
         raise ValueError("browser cache key unavailable")
-    return value
+    if legacy:
+        if len(legacy) != 64 or any(c not in "0123456789abcdefABCDEF" for c in legacy):
+            raise ValueError("browser cache key unavailable")
+        if bytes.fromhex(value) != bytes.fromhex(legacy):
+            raise ValueError("browser cache key mismatch")
+    return value.lower()
 
 
-def crypto(mode, source, destination, scope, generation=""):
+def crypto(mode, source, destination, scope, generation="", key_material=None):
     # Keep the key out of argv, ordinary subprocesses and diagnostics.
+    material = key() if key_material is None else key_material
     subprocess.run(["node", str(CRYPTO), mode, str(source), str(destination),
-                    scope, generation], env={KEY_ENV: key(), "PATH": os.defpath
+                    scope, generation], env={KEY_ENV: material, "PATH": os.defpath
                     + ":/usr/local/bin"}, check=True)
 
 
 def zstd(source, destination, decompress=False):
-    child_env = {k: v for k, v in os.environ.items() if k != KEY_ENV}
+    child_env = {k: v for k, v in os.environ.items()
+                 if k not in (KEY_ENV, LEGACY_KEY_ENV)}
     args = ["zstd", "-q", "-d" if decompress else "-3",
             str(source), "-o", str(destination)]
     subprocess.run(args, env=child_env, check=True)
@@ -72,10 +81,10 @@ def profile_member(member, profile):
     return member
 
 
-def save_closed_profile(profile, destination, scope, generation):
+def save_closed_profile(profile, destination, scope, generation, key_material=None):
     """Seal a complete Profile after trusted lifecycle cleanup."""
     profile, destination = Path(profile), Path(destination)
-    key()
+    material = key() if key_material is None else key_material
     private_directory(profile.parent)
     private_directory(profile)
     private_directory(destination.parent)
@@ -91,7 +100,7 @@ def save_closed_profile(profile, destination, scope, generation):
         with tarfile.open(raw, "w", format=tarfile.PAX_FORMAT, dereference=False) as archive:
             archive.add(profile, arcname="profile", filter=lambda m: profile_member(m, profile))
         zstd(raw, compressed)
-        crypto("seal", compressed, sealed, scope, generation)
+        crypto("seal", compressed, sealed, scope, generation, material)
         os.link(sealed, destination)
 
 
@@ -116,10 +125,10 @@ def validate_archive(archive):
         raise ValueError("missing profile archive root")
 
 
-def restore_profile(source, destination, scope, validate_profile=None):
+def restore_profile(source, destination, scope, validate_profile=None, key_material=None):
     """Authenticate first, validate the complete tar, then publish one directory."""
     source, destination = Path(source), Path(destination)
-    key()
+    material = key() if key_material is None else key_material
     private_directory(destination.parent)
     if os.path.lexists(destination):
         raise FileExistsError("profile destination exists")
@@ -131,7 +140,7 @@ def restore_profile(source, destination, scope, validate_profile=None):
     with tempfile.TemporaryDirectory(prefix=".browser-restore-", dir=destination.parent) as work:
         work = Path(work)
         compressed, raw = work / "profile.tar.zst", work / "profile.tar"
-        crypto("open", source, compressed, scope)
+        crypto("open", source, compressed, scope, key_material=material)
         zstd(compressed, raw, decompress=True)
         with tarfile.open(raw, "r:") as archive:
             validate_archive(archive)
@@ -180,36 +189,43 @@ def validate_browser_version(profile):
 
 def session_cache(mode):
     import hashlib
+    if mode not in ("prepare", "restore", "save"):
+        raise ValueError("invalid operation")
     from session_idle import reviewed_runner, exchange, read_agent, ssh_state
     if not reviewed_runner() or os.getenv("SESSION_TAILSCALE_HOSTNAME") != "session-ubuntu":
         raise ValueError("browser Cache requires fixed Ubuntu Session")
+    if mode == "restore" and os.getenv("CACHE_RESTORE_OUTCOME") != "success":
+        print("::warning::Browser Cache restore action failed; preserving previous snapshot")
+        return
+    try:
+        material = key()
+    except ValueError:
+        if mode == "prepare":
+            print("::warning::Browser Cache unavailable: missing or invalid key")
+            output("enabled", "0")
+            return
+        raise
+
     identity, root, storage = session_paths()
     profile = root / "browser-profile"
     encrypted = storage / "profile.enc"
     scope = namespace(os.environ["GITHUB_REPOSITORY"], "chrome")
     generation = os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"]
     if mode == "prepare":
-        try:
-            material = key()
-        except ValueError:
-            print("::warning::Browser Cache unavailable: missing or invalid key")
-            output("enabled", "0")
-            return
         storage.mkdir(mode=0o700, exist_ok=False)
         epoch = hashlib.sha256(bytes.fromhex(material)).hexdigest()[:32]
-        prefix = f"rca-fixed-ubuntu-chrome-aead1-{epoch}-"
+        prefix = f"rca-fixed-ubuntu-chrome-aead2-{epoch}-"
+        legacy_prefix = f"rca-fixed-ubuntu-chrome-aead1-{epoch}-"
         output("prefix", prefix)
+        output("legacy_prefix", legacy_prefix)
         output("key", prefix + generation)
         output("enabled", "1")
     elif mode == "restore":
-        if os.getenv("CACHE_RESTORE_OUTCOME") != "success":
-            print("::warning::Browser Cache restore action failed; preserving previous snapshot")
-            return
         for directory in (identity, root):
             directory.mkdir(mode=0o700, exist_ok=True)
             private_directory(directory)
         private_directory(storage)
-        state = restore_profile(encrypted, profile, scope, validate_browser_version)
+        state = restore_profile(encrypted, profile, scope, validate_browser_version, material)
         if state == "restored":
             # The authenticated archive was sealed after a verified close.
             # Before any writer starts it is safe for direct manual handoff.
@@ -226,15 +242,15 @@ def session_cache(mode):
             print("::warning::Browser Cache snapshot skipped: stop fence not confirmed")
             return
         from ubuntu_browser_gui import ManualBrowser, clean_evidence
-        if ManualBrowser().status() != {"state": "absent"}:
-            print("::warning::Browser Cache snapshot skipped: GUI stop not confirmed")
-            return
         if not profile.is_dir():
             return
         if not clean_evidence(profile):
             print("::warning::Browser Cache snapshot skipped: normal close not confirmed")
             return
-        save_closed_profile(profile, encrypted, scope, generation)
+        if ManualBrowser().status() != {"state": "absent"}:
+            print("::warning::Browser Cache snapshot skipped: GUI stop not confirmed")
+            return
+        save_closed_profile(profile, encrypted, scope, generation, material)
         output("saved", "1")
     else:
         raise ValueError("invalid operation")

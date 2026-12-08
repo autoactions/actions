@@ -89,7 +89,8 @@ jobs:
         continue-on-error: true
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
-          SESSION_BROWSER_CACHE_KEY: ${{ secrets.SESSION_BROWSER_CACHE_KEY }}
+          SESSION_CACHE_KEY: ${{ secrets.SESSION_CACHE_KEY || secrets.SESSION_BROWSER_CACHE_KEY }}
+          SESSION_BROWSER_CACHE_KEY_LEGACY: ${{ secrets.SESSION_BROWSER_CACHE_KEY }}
         run: python3 .github/scripts/session_browser_cache.py prepare
       - name: Restore encrypted browser Cache
         id: browser_cache_download
@@ -99,14 +100,17 @@ jobs:
         with:
           path: ${{ runner.temp }}/session-browser-cache/profile.enc
           key: ${{ steps.browser_cache.outputs.key }}
-          restore-keys: ${{ steps.browser_cache.outputs.prefix }}
+          restore-keys: |
+            ${{ steps.browser_cache.outputs.prefix }}
+            ${{ steps.browser_cache.outputs.legacy_prefix }}
       - name: Authenticate and restore private browser Profile
         id: browser_cache_restore
         if: ${{ steps.browser_cache.outputs.enabled == '1' }}
         continue-on-error: true
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
-          SESSION_BROWSER_CACHE_KEY: ${{ secrets.SESSION_BROWSER_CACHE_KEY }}
+          SESSION_CACHE_KEY: ${{ secrets.SESSION_CACHE_KEY || secrets.SESSION_BROWSER_CACHE_KEY }}
+          SESSION_BROWSER_CACHE_KEY_LEGACY: ${{ secrets.SESSION_BROWSER_CACHE_KEY }}
           CACHE_RESTORE_OUTCOME: ${{ steps.browser_cache_download.outcome }}
         run: python3 .github/scripts/session_browser_cache.py restore
       - name: Join private Tailnet (ephemeral OIDC identity)
@@ -192,7 +196,8 @@ jobs:
         timeout-minutes: 1
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
-          SESSION_BROWSER_CACHE_KEY: ${{ secrets.SESSION_BROWSER_CACHE_KEY }}
+          SESSION_CACHE_KEY: ${{ secrets.SESSION_CACHE_KEY || secrets.SESSION_BROWSER_CACHE_KEY }}
+          SESSION_BROWSER_CACHE_KEY_LEGACY: ${{ secrets.SESSION_BROWSER_CACHE_KEY }}
         run: python3 .github/scripts/session_browser_cache.py save
       - name: Save encrypted browser Cache
         if: ${{ success() && steps.browser_cache_seal.outputs.saved == '1' }}
