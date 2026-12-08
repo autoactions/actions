@@ -66,7 +66,7 @@ def main():
             )), encoding="ascii")
             run(["sudo", "-n", "/usr/sbin/sshd", "-t", "-f", str(config)])
             run(["sudo", "-n", "systemd-run", "--quiet", "--no-block", "--collect",
-                 "--unit=" + unit, "--property=KillMode=process", "/usr/sbin/sshd", "-D", "-e",
+                 "--unit=" + unit, "/usr/sbin/sshd", "-D", "-e",
                  "-f", str(config)])
             unit_started = True
 
