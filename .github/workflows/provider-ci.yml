@@ -43,6 +43,28 @@ jobs:
           fi
           provider_path_regex='^(apps/actions-worker/|scripts/actions-|\.github/workflows/(provider-ci|release-actions)\.yml$|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$)'
           provider_path_matches() { grep -Eq "$provider_path_regex" <<< "$1"; }
+          provider_scope_for_paths() {
+            local diff_status="$1" paths="$2" path
+            if [ "$diff_status" -ne 0 ]; then
+              printf 'true'
+              return
+            fi
+            while IFS= read -r path; do
+              if provider_path_matches "$path"; then
+                printf 'true'
+                return
+              fi
+            done <<< "$paths"
+            printf 'false'
+          }
+          assert_provider_scope() {
+            local expected="$1" diff_status="$2" paths="$3" actual
+            actual=$(provider_scope_for_paths "$diff_status" "$paths")
+            if [ "$actual" != "$expected" ]; then
+              echo "Provider scope self-check failed: expected=$expected actual=$actual paths=$paths status=$diff_status" >&2
+              exit 1
+            fi
+          }
           for path in "apps/actions-worker/deleted.ts" "pnpm-workspace.yaml" ".github/workflows/release-actions.yml"; do
             if ! provider_path_matches "$path"; then
               echo "Provider scope must include $path" >&2
@@ -53,15 +75,19 @@ jobs:
             echo "Provider scope must stay local for GitHub-only changes" >&2
             exit 1
           fi
-          # --no-renames reports a renamed/deleted source path as well as its destination.
-          changed=$(git diff --no-renames --name-only "$base" "$head")
-          provider=false
-          while IFS= read -r path; do
-            if provider_path_matches "$path"; then
-              provider=true
-              break
-            fi
-          done <<< "$changed"
+          # --no-renames emits both paths for a rename; either Provider path triggers checks.
+          assert_provider_scope true 0 "apps/actions-worker/deleted.ts"
+          assert_provider_scope true 0 $'.github/workflows/ubuntu.yml\napps/actions-worker/renamed.ts'
+          assert_provider_scope true 0 $'apps/actions-worker/renamed.ts\narchive/actions-worker.ts'
+          assert_provider_scope true 1 ""
+          assert_provider_scope false 0 ".github/workflows/ubuntu.yml"
+          if changed=$(git diff --no-renames --name-only "$base" "$head"); then
+            diff_status=0
+          else
+            diff_status=$?
+            changed=""
+          fi
+          provider=$(provider_scope_for_paths "$diff_status" "$changed")
           echo "provider=$provider" >> "$GITHUB_OUTPUT"
       - name: Install Provider workspace
         if: steps.scope.outputs.provider == 'true'
