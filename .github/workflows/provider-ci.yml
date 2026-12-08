@@ -25,13 +25,15 @@ jobs:
         with:
           repository: lirtual/mcp-workers
           ref: main
-          path: node_modules/mcp-workers
+          path: mcp-workers
           persist-credentials: false
+      - name: Exclude Consumer checkout from Provider source status
+        run: printf '/mcp-workers/\n' >> "$GITHUB_WORKSPACE/.git/info/exclude"
       - name: Install Workflow Consumer workspace
-        working-directory: node_modules/mcp-workers
+        working-directory: mcp-workers
         run: pnpm install --frozen-lockfile --ignore-scripts --filter workflow-mcp-worker...
       - name: Validate actual Actions Provider contracts through Workflow Consumer
-        working-directory: node_modules/mcp-workers
+        working-directory: mcp-workers
         env:
           ACTIONS_PROVIDER_ROOT: ${{ github.workspace }}
         run: pnpm --filter workflow-mcp-worker run test:provider-catalog
