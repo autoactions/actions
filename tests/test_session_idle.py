@@ -442,17 +442,25 @@ class SessionIdleTests(unittest.TestCase):
             {"_COMM": "sshd", "__REALTIME_TIMESTAMP": str((until + 1) * 1000),
              "MESSAGE": "Accepted password for runner from 192.0.2.11 port 4400 ssh2"},
         ]
+        probe = json.dumps({"_BOOT_ID": "current", "__REALTIME_TIMESTAMP": str(since * 1000)})
         with mock.patch.object(idle.getpass, "getuser", return_value="runner"), \
-             mock.patch.object(idle.subprocess, "run", return_value=mock.Mock(
-                 stdout="\n".join(json.dumps(record) for record in records), stderr="")):
+             mock.patch.object(idle.subprocess, "run", side_effect=[
+                 mock.Mock(stdout=probe, stderr=""),
+                 mock.Mock(stdout="\n".join(json.dumps(record) for record in records), stderr="")]):
             self.assertEqual(idle.ssh_journal_activity(since, until), since + 50_000)
 
     def test_ssh_journal_read_failure_is_unknown_and_query_is_time_bounded(self):
+        import json
         since = 1_700_000_000_000
         until = since + 60_000
-        with mock.patch.object(idle.subprocess, "run", return_value=mock.Mock(stdout="", stderr="")) as run:
+        probe = json.dumps({"_BOOT_ID": "current", "__REALTIME_TIMESTAMP": "1700000000000000"})
+        with mock.patch.object(idle.subprocess, "run", side_effect=[
+                mock.Mock(stdout=probe, stderr=""), mock.Mock(stdout="", stderr="")]) as run:
             self.assertIsNone(idle.ssh_journal_activity(since, until))
-        args = run.call_args.args[0]
+        self.assertEqual(run.call_count, 2)
+        probe_args, args = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(probe_args[:3], ["journalctl", "--boot", "--lines=1"])
+        self.assertNotIn("--quiet", args)
         self.assertEqual(args[0], "journalctl")
         self.assertIn("--boot", args)
         self.assertIn("--since", args)
@@ -464,7 +472,12 @@ class SessionIdleTests(unittest.TestCase):
             with self.assertRaises(idle.JournalEvidenceUnavailable):
                 idle.ssh_journal_activity(since, until)
         with mock.patch.object(idle.subprocess, "run", return_value=mock.Mock(
-                stdout="", stderr="No journal files were opened due to insufficient permissions.")):
+                stdout="", stderr="")) as unavailable:
+            with self.assertRaises(idle.JournalEvidenceUnavailable):
+                idle.ssh_journal_activity(since, until)
+            unavailable.assert_called_once()
+        with mock.patch.object(idle.subprocess, "run", return_value=mock.Mock(
+                stdout=probe, stderr="No journal files were opened due to insufficient permissions.")):
             with self.assertRaises(idle.JournalEvidenceUnavailable):
                 idle.ssh_journal_activity(since, until)
 
