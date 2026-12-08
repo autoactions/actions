@@ -102,7 +102,7 @@ def main():
             query_ms = (time.monotonic() - query_started) * 1000
 
             # Confirm the same immediate window contains the real auth/PAM records.
-            raw = run(["journalctl", "--boot", "--since", "@" + str(started_at),
+            raw = run(["journalctl", "--system", "--boot", "--since", "@" + str(started_at),
                        "--until", "@" + str(time.time() + 1), "--output=json", "--no-pager"], timeout=10)
             records = [json.loads(line) for line in raw.stdout.splitlines() if line.strip()]
             accepted = []
