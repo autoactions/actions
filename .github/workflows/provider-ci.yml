@@ -10,6 +10,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: pnpm/action-setup@v4
         with:
           version: 10.17.1
@@ -18,8 +20,38 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run check
+      - name: Select Provider implementation checks
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_SHA: ${{ github.sha }}
+        run: |
+          if [ "$EVENT_NAME" = pull_request ]; then
+            base="$BASE_SHA"
+            head="$HEAD_SHA"
+          else
+            base="$BEFORE_SHA"
+            head="$PUSH_SHA"
+          fi
+          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then
+            echo 'provider=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git diff --name-only "$base" "$head")
+          if printf '%s\n' "$changed" | grep -Eq '^(apps/actions-worker/|scripts/actions-|\.github/workflows/provider-ci\.yml$|package\.json$|pnpm-lock\.yaml$)'; then
+            echo 'provider=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'provider=false' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install Provider workspace
+        if: steps.scope.outputs.provider == 'true'
+        run: pnpm install --frozen-lockfile
+      - name: Run Provider implementation checks
+        if: steps.scope.outputs.provider == 'true'
+        run: pnpm run check
       - name: Checkout current Workflow Consumer source
         uses: actions/checkout@v4
         with:
