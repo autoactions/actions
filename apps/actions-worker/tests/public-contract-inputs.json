@@ -1,0 +1,10 @@
+{
+  "bark.send_notification": {
+    "body": "Contract cross-check"
+  },
+  "email.send": {
+    "to": "recipient@example.invalid",
+    "subject": "Contract cross-check",
+    "text": "Contract validation sample"
+  }
+}

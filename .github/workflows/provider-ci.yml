@@ -29,6 +29,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PUSH_SHA: ${{ github.sha }}
         run: |
+          set -euo pipefail
           if [ "$EVENT_NAME" = pull_request ]; then
             base="$BASE_SHA"
             head="$HEAD_SHA"
@@ -40,12 +41,28 @@ jobs:
             echo 'provider=true' >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          changed=$(git diff --name-only "$base" "$head")
-          if printf '%s\n' "$changed" | grep -Eq '^(apps/actions-worker/|scripts/actions-|\.github/workflows/provider-ci\.yml$|package\.json$|pnpm-lock\.yaml$)'; then
-            echo 'provider=true' >> "$GITHUB_OUTPUT"
-          else
-            echo 'provider=false' >> "$GITHUB_OUTPUT"
+          provider_path_regex='^(apps/actions-worker/|scripts/actions-|\.github/workflows/(provider-ci|release-actions)\.yml$|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$)'
+          provider_path_matches() { grep -Eq "$provider_path_regex" <<< "$1"; }
+          for path in "apps/actions-worker/deleted.ts" "pnpm-workspace.yaml" ".github/workflows/release-actions.yml"; do
+            if ! provider_path_matches "$path"; then
+              echo "Provider scope must include $path" >&2
+              exit 1
+            fi
+          done
+          if provider_path_matches ".github/workflows/ubuntu.yml"; then
+            echo "Provider scope must stay local for GitHub-only changes" >&2
+            exit 1
           fi
+          # --no-renames reports a renamed/deleted source path as well as its destination.
+          changed=$(git diff --no-renames --name-only "$base" "$head")
+          provider=false
+          while IFS= read -r path; do
+            if provider_path_matches "$path"; then
+              provider=true
+              break
+            fi
+          done <<< "$changed"
+          echo "provider=$provider" >> "$GITHUB_OUTPUT"
       - name: Install Provider workspace
         if: steps.scope.outputs.provider == 'true'
         run: pnpm install --frozen-lockfile
