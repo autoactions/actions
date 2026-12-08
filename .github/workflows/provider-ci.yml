@@ -20,3 +20,18 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm run check
+      - name: Checkout current Workflow Consumer source
+        uses: actions/checkout@v4
+        with:
+          repository: lirtual/mcp-workers
+          ref: main
+          path: mcp-workers
+          persist-credentials: false
+      - name: Install Workflow Consumer workspace
+        working-directory: mcp-workers
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter workflow-mcp-worker...
+      - name: Validate actual Actions Provider contracts through Workflow Consumer
+        working-directory: mcp-workers
+        env:
+          ACTIONS_PROVIDER_ROOT: ${{ github.workspace }}
+        run: pnpm --filter workflow-mcp-worker run test:provider-catalog
