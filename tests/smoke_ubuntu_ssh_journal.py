@@ -89,11 +89,21 @@ def main():
                  "-o", "PreferredAuthentications=password", "-o", "PubkeyAuthentication=no",
                  "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
                  f"{username}@127.0.0.1", "true"], timeout=10)
-            ended_at = time.time() + 2
+            closed_at_ms = int(time.time() * 1000)
 
-            # Run as the unprivileged Runner identity, matching Hold's read path.
+            # Read immediately after SSH exits, as the final idle-stop check does.
+            # Measure the availability probe plus bounded Hold query together.
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/scripts"))
+            import session_idle
+            query_started = time.monotonic()
+            with mock.patch.object(session_idle.getpass, "getuser", return_value=username):
+                activity = session_idle.ssh_journal_activity(
+                    int(started_at * 1000), closed_at_ms)
+            query_ms = (time.monotonic() - query_started) * 1000
+
+            # Confirm the same immediate window contains the real auth/PAM records.
             raw = run(["journalctl", "--boot", "--since", "@" + str(started_at),
-                       "--until", "@" + str(ended_at), "--output=json", "--no-pager"], timeout=10)
+                       "--until", "@" + str(time.time() + 1), "--output=json", "--no-pager"], timeout=10)
             records = [json.loads(line) for line in raw.stdout.splitlines() if line.strip()]
             accepted = []
             opened = []
@@ -115,16 +125,17 @@ def main():
                 raise RuntimeError(
                     "Runner-visible SSH journal did not contain password acceptance and PAM open/close events"
                 )
-            sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/scripts"))
-            import session_idle
-            with mock.patch.object(session_idle.getpass, "getuser", return_value=username):
-                activity = session_idle.ssh_journal_activity(
-                    int(started_at * 1000), int(ended_at * 1000))
-            if activity is None:
-                raise RuntimeError("Hold's bounded SSH journal query did not recognize the isolated session")
+            closed_at = max(int(record["__REALTIME_TIMESTAMP"]) // 1000 for record in closed)
+            prior_activity = max(
+                int(record["__REALTIME_TIMESTAMP"]) // 1000
+                for record in accepted + opened
+            )
+            if closed_at < prior_activity or activity != closed_at:
+                raise RuntimeError("Hold did not return the latest PAM session close timestamp")
             print("isolated password SSH: PASS")
             print("unprivileged current-user journal read: PASS")
-            print("SSH auth and PAM open/close records recognized by Hold: PASS")
+            print("immediate post-close Hold timestamp matches PAM close event: PASS")
+            print(f"bounded Journal availability probe and SSH query: {query_ms:.1f} ms")
         finally:
             if unit_started:
                 run(["sudo", "-n", "systemctl", "stop", unit], check=False, timeout=10)
