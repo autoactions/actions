@@ -6,9 +6,11 @@ import secrets
 import shlex
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
+from unittest import mock
 
 
 def run(args, *, input_text=None, check=True, timeout=15, capture=True):
@@ -113,15 +115,27 @@ def main():
                 raise RuntimeError(
                     "Runner-visible SSH journal did not contain password acceptance and PAM open/close events"
                 )
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/scripts"))
+            import session_idle
+            with mock.patch.object(session_idle.getpass, "getuser", return_value=username):
+                activity = session_idle.ssh_journal_activity(
+                    int(started_at * 1000), int(ended_at * 1000))
+            if activity is None:
+                raise RuntimeError("Hold's bounded SSH journal query did not recognize the isolated session")
             print("isolated password SSH: PASS")
             print("unprivileged current-user journal read: PASS")
-            print("SSH auth and PAM open/close records: PASS")
+            print("SSH auth and PAM open/close records recognized by Hold: PASS")
         finally:
             if unit_started:
                 run(["sudo", "-n", "systemctl", "stop", unit], check=False, timeout=10)
                 run(["sudo", "-n", "systemctl", "reset-failed", unit], check=False, timeout=10)
+                state = run(["sudo", "-n", "systemctl", "is-active", unit], check=False, timeout=10)
+                if state.stdout.strip() not in ("inactive", "failed", "unknown", ""):
+                    raise RuntimeError("isolated sshd unit remained active after cleanup")
             if created_user:
                 run(["sudo", "-n", "userdel", username], check=False, timeout=10)
+                if run(["getent", "passwd", username], check=False).stdout.strip():
+                    raise RuntimeError("temporary SSH account remained after cleanup")
 
 
 if __name__ == "__main__":
