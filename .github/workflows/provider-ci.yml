@@ -25,13 +25,13 @@ jobs:
         with:
           repository: lirtual/mcp-workers
           ref: main
-          path: mcp-workers
+          path: node_modules/mcp-workers
           persist-credentials: false
       - name: Install Workflow Consumer workspace
-        working-directory: mcp-workers
+        working-directory: node_modules/mcp-workers
         run: pnpm install --frozen-lockfile --ignore-scripts --filter workflow-mcp-worker...
       - name: Validate actual Actions Provider contracts through Workflow Consumer
-        working-directory: mcp-workers
+        working-directory: node_modules/mcp-workers
         env:
           ACTIONS_PROVIDER_ROOT: ${{ github.workspace }}
         run: pnpm --filter workflow-mcp-worker run test:provider-catalog
