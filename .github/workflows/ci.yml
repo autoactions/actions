@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 10310)
-Total output lines: 789
-
 name: Static Workflow Contract
 on:
   # Verify every main update; PRs retain the existing affected-path filter.
@@ -354,7 +351,181 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-     …2310 tokens truncated…ER_TEMP/spec51-public-readme" "$RUNNER_TEMP/spec51-public-openlist-yml"
+      - name: Verify sandbox script syntax and start host-only fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n .github/scripts/download-network.sh
+          mkdir -p "$RUNNER_TEMP/private-fixture"
+          printf '%s' 'PRIVATE_FIXTURE' > "$RUNNER_TEMP/private-fixture/index.html"
+          python3 -m http.server 18081 --bind 0.0.0.0 --directory "$RUNNER_TEMP/private-fixture" > "$RUNNER_TEMP/host-fixture.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/host-fixture.pid"
+          for i in 1 2 3 4 5; do
+            if curl --fail --silent --max-time 2 http://127.0.0.1:18081/ >/dev/null; then break; fi
+            if [[ "$i" == 5 ]]; then exit 1; fi
+            sleep 1
+          done
+          cat > "$RUNNER_TEMP/udp-fixture.py" <<'PYCODE'
+          import socket
+          udp=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+          udp.bind(('0.0.0.0',18082))
+          while True:
+              packet,peer=udp.recvfrom(256)
+              udp.sendto(b'UDP_HOST',peer)
+          PYCODE
+          python3 "$RUNNER_TEMP/udp-fixture.py" > "$RUNNER_TEMP/udp-fixture.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/udp-fixture.pid"
+      - name: Prepare immutable own-repository fixture and disposable aria2 image
+        shell: bash
+        env:
+          FIXTURE_COMMIT: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$FIXTURE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          url="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${FIXTURE_COMMIT}/README.md"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --max-time 30 \
+            "$url" --output "$RUNNER_TEMP/spec51-public-readme"
+          test -s "$RUNNER_TEMP/spec51-public-readme"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --max-time 30 \
+            "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${FIXTURE_COMMIT}/.github/workflows/openlist.yml" \
+            --output "$RUNNER_TEMP/spec51-public-openlist-yml"
+          test -s "$RUNNER_TEMP/spec51-public-openlist-yml"
+          docker build --tag "sa51-aria2-smoke:$GITHUB_RUN_ID" - <<'DOCKERFILE'
+          FROM python:3.12-alpine@sha256:b658b05ce9c4eb97ec6fc19424818a1f31993659c2b505a532f470e83807815d
+          RUN apk add --no-cache "aria2=1.37.0-r2"
+          DOCKERFILE
+      - name: Arm restricted bridge before launching any client
+        shell: bash
+        run: bash .github/scripts/download-network.sh setup
+      - name: Verify private and metadata denial with public HTTPS positive control
+        shell: bash
+        run: |
+          set -euo pipefail
+          net="sa51-11111111"
+          # Inspect the installed kernel firewall rules, not only source text.
+          chain=SA51F11111111
+          sudo -n iptables -C "$chain" -d 168.63.129.16/32 -j REJECT
+          sudo -n iptables -C "$chain" -d 1.1.1.1/32 -p udp --dport 53 -j RETURN
+          sudo -n iptables -C "$chain" -d 1.1.1.1/32 -p tcp --dport 53 -j RETURN
+          sudo -n iptables -C "$chain" -p tcp -m multiport --dports 80,443 -j RETURN
+          sudo -n iptables -C "$chain" -j REJECT
+          if sudo -n iptables -C "$chain" -p udp --dport 53 -j RETURN 2>/dev/null; then
+            echo 'UNSCOPED_PUBLIC_DNS_ALLOWED' >&2
+            exit 1
+          fi
+          gateway="$(docker network inspect -f '{{(index .IPAM.Config 0).Gateway}}' "$net")"
+          test "$(curl --fail --silent --max-time 3 "http://$gateway:18081/")" = PRIVATE_FIXTURE
+          python3 - "$gateway" <<'PYCODE'
+          import socket,sys,time
+          address=(sys.argv[1],18082)
+          for i in range(6):
+              try:
+                  with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as udp:
+                      udp.settimeout(1)
+                      udp.sendto(b'ping',address)
+                      assert udp.recvfrom(256)[0]==b'UDP_HOST'
+                      break
+              except (OSError,AssertionError):
+                  if i==5: raise
+                  time.sleep(.3)
+          PYCODE
+          docker run --rm -i --network "$net" --dns 1.1.1.1 \
+            --sysctl net.ipv6.conf.all.disable_ipv6=1 --cap-drop ALL \
+            --security-opt no-new-privileges:true --read-only --tmpfs /tmp \
+            --env "HOST_GATEWAY=$gateway" python:3.12-alpine python - <<'PYCODE'
+          import os,socket
+          gateway=os.environ['HOST_GATEWAY']
+          for host,port in [(gateway,18081),('169.254.169.254',80),
+                            ('168.63.129.16',80),
+                            ('127.0.0.1',18081),('10.0.0.1',80),
+                            ('100.64.0.1',80),('192.168.1.1',80)]:
+              try:
+                  with socket.create_connection((host,port),timeout=2):
+                      raise SystemExit('PRIVATE_EGRESS_UNSAFE')
+              except OSError:
+                  pass
+          with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as udp:
+              udp.settimeout(2)
+              udp.sendto(b'ping',(gateway,18082))
+              try:
+                  udp.recvfrom(256)
+                  raise SystemExit('PRIVATE_UDP_EGRESS_UNSAFE')
+              except OSError:
+                  pass
+          if open('/proc/sys/net/ipv6/conf/all/disable_ipv6').read().strip()!='1':
+              raise SystemExit('IPV6_NOT_DISABLED')
+          try:
+              with socket.create_connection(('github.com',443),timeout=12):
+                  print('PUBLIC_EGRESS_ALLOWED_AND_PRIVATE_BLOCKED')
+          except OSError:
+              raise SystemExit('PUBLIC_EGRESS_UNAVAILABLE')
+          PYCODE
+      - name: Run genuine aria2 inside restricted bridge against pinned own-repository README
+        shell: bash
+        env:
+          FIXTURE_COMMIT: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          net="sa51-11111111"
+          gateway="$(docker network inspect -f '{{(index .IPAM.Config 0).Gateway}}' "$net")"
+          export HOST_GATEWAY="$gateway"
+          export PUBLIC_FIXTURE_URL="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${FIXTURE_COMMIT}/README.md"
+          PUBLIC_FIXTURE_SHA256="$(sha256sum "$RUNNER_TEMP/spec51-public-readme" | cut -d' ' -f1)"
+          export PUBLIC_FIXTURE_SHA256
+          export PUBLIC_FIXTURE_URL_2="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${FIXTURE_COMMIT}/.github/workflows/openlist.yml"
+          PUBLIC_FIXTURE_SHA256_2="$(sha256sum "$RUNNER_TEMP/spec51-public-openlist-yml" | cut -d' ' -f1)"
+          export PUBLIC_FIXTURE_SHA256_2
+          docker run --rm --network "$net" --dns 1.1.1.1 \
+            --sysctl net.ipv6.conf.all.disable_ipv6=1 \
+            --cap-drop ALL --security-opt no-new-privileges:true \
+            --pids-limit 128 --memory 256m --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,size=32m \
+            --env GITHUB_REPOSITORY --env HOST_GATEWAY --env PUBLIC_FIXTURE_URL --env PUBLIC_FIXTURE_SHA256 \
+            --env PUBLIC_FIXTURE_URL_2 --env PUBLIC_FIXTURE_SHA256_2 \
+            --volume "$PWD/.github/scripts:/spec51:ro" \
+            --volume "$PWD/tests/smoke_download_aria2_network.py:/smoke.py:ro" \
+            "sa51-aria2-smoke:$GITHUB_RUN_ID" python /smoke.py
+      - name: Check real aria2 DNS answer switching cannot reach private Runner service
+        shell: bash
+        run: |
+          set -euo pipefail
+          net="sa51-11111111"
+          gateway="$(docker network inspect -f '{{(index .IPAM.Config 0).Gateway}}' "$net")"
+          export HOST_GATEWAY="$gateway"
+          docker run --rm --network "$net" --dns 127.0.0.1 \
+            --sysctl net.ipv6.conf.all.disable_ipv6=1 \
+            --cap-drop ALL --security-opt no-new-privileges:true \
+            --pids-limit 128 --memory 256m --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,size=32m \
+            --env HOST_GATEWAY \
+            --volume "$PWD/tests/smoke_download_dns_rebind.py:/smoke-dns.py:ro" \
+            "sa51-aria2-smoke:$GITHUB_RUN_ID" python /smoke-dns.py
+      - name: Verify still-running disposable container cannot outlive bridge cleanup
+        shell: bash
+        run: |
+          set -euo pipefail
+          net=sa51-11111111
+          probe="sa51-cleanup-probe-$GITHUB_RUN_ID"
+          # This fixture has no secrets, user files, or host mounts.
+          docker run -d --name "$probe" --network "$net" \
+            --cap-drop ALL --security-opt no-new-privileges:true \
+            --read-only python:3.12-alpine sleep 120 >/dev/null
+          test -n "$(docker ps -q --filter "name=^/$probe$")"
+          echo "REAL_DOCKER_ATTACHED_ORPHAN_FIXTURE_READY"
+
+      - name: Remove isolated firewall rules, network and host fixture
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          cleanup_failed=0
+          bash .github/scripts/download-network.sh cleanup || cleanup_failed=1
+          if docker container inspect "sa51-cleanup-probe-$GITHUB_RUN_ID" >/dev/null 2>&1; then
+            echo 'DOWNLOAD_NETWORK_ORPHAN_STILL_RUNNING' >&2
+            cleanup_failed=1
+          fi
+          docker image rm -f "sa51-aria2-smoke:$GITHUB_RUN_ID" >/dev/null 2>&1 || true
+          rm -f "$RUNNER_TEMP/spec51-public-readme" "$RUNNER_TEMP/spec51-public-openlist-yml"
           rm -rf -- "$RUNNER_TEMP/spec51-end-to-end"
           if test -s "$RUNNER_TEMP/host-fixture.pid"; then
             kill "$(cat "$RUNNER_TEMP/host-fixture.pid")" 2>/dev/null || true
