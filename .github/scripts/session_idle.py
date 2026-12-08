@@ -282,9 +282,18 @@ def ssh_journal_activity(since_ms, until_ms):
     try:
         since = datetime.fromtimestamp(since_ms / 1000, timezone.utc).isoformat()
         until = datetime.fromtimestamp(until_ms / 1000, timezone.utc).isoformat()
+        available = subprocess.run(
+            ["journalctl", "--system", "--boot", "--lines=1", "--output=json", "--no-pager"],
+            capture_output=True, text=True, check=True, timeout=5,
+        )
+        if available.stderr.strip() or not available.stdout.strip():
+            raise JournalEvidenceUnavailable("Current-boot Journal evidence is unavailable")
+        probe_record = json.loads(available.stdout.splitlines()[-1])
+        if not isinstance(probe_record, dict) or not probe_record.get("_BOOT_ID"):
+            raise ValueError("invalid current-boot Journal record")
         result = subprocess.run(
-            ["journalctl", "--boot", "--since", since, "--until", until,
-             "--output=json", "--no-pager", "--quiet", "_COMM=sshd", "+", "_COMM=sshd-session"],
+            ["journalctl", "--system", "--boot", "--since", since, "--until", until,
+             "--output=json", "--no-pager", "_COMM=sshd", "+", "_COMM=sshd-session"],
             capture_output=True, text=True, check=True, timeout=5,
         )
         if result.stderr.strip():
@@ -550,8 +559,6 @@ def hold_until(end_sec, ready_ms):
                 and os.getenv("SESSION_TAILSCALE_HOSTNAME") == "session-ubuntu"
                 and 20 <= end_sec - time.time() <= 60
                 and (Path(os.environ["RUNNER_TEMP"]) / "session-rca" / "browser-data" / "browser-profile").is_dir())
-        if agent is None or agent["state"] != "idle" or ssh != "clear" or gui != "clear":
-            last_busy_ms = now_ms
         idle_due = (agent is not None and agent["state"] == "idle" and ssh == "clear" and gui == "clear"
                     and now_ms - max(ready_ms, last_busy_ms, agent["last_activity_ms"] or ready_ms) >= idle_ms)
         if idle_due and fixed_ubuntu_runner():
