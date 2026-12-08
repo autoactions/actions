@@ -236,10 +236,12 @@ def main():
                 recovered_home.mkdir(mode=0o700)
                 encrypted = snapshot/"profile.enc"
                 scope = cache.namespace("synthetic/fixture", "chrome")
-                with patch.dict(os.environ, {cache.KEY_ENV: secrets.token_hex(32)}):
-                    cache.save_closed_profile(browser.profile, encrypted, scope, "1119-1")
+                key_material = secrets.token_hex(32)
+                with patch.dict(os.environ, {cache.KEY_ENV: key_material}):
+                    cache.save_closed_profile(browser.profile, encrypted, scope, "1119-1",
+                                              key_material=key_material)
                     assert cache.restore_profile(encrypted, recovered_profile, scope,
-                        cache.validate_browser_version) == "restored"
+                        cache.validate_browser_version, key_material=key_material) == "restored"
                 host_chrome(recovered_profile,recovered_home,url+"?read=1",
                     "rca1119:manual,manual,manual:read")
                 assert clean_evidence(recovered_profile)
