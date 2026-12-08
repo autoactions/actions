@@ -1,0 +1,19 @@
+{
+  "name": "actions-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "deploy:dry-run": "wrangler deploy --dry-run --outdir .build/actions",
+    "check": "pnpm typecheck && pnpm test && pnpm deploy:dry-run && node --test tests/*workerd.test.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261006.1",
+    "@types/node": "24.19.2",
+    "typescript": "6.0.3",
+    "wrangler": "4.148.0",
+    "miniflare": "5.20261101.0-beta"
+  }
+}

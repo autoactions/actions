@@ -1,8 +1,38 @@
-# GitHub Actions
+# Actions
 
-Personal GitHub-hosted Tasks and temporary Sessions for Workflow MCP.
+Source-maintained GitHub Actions and Cloudflare Actions for Workflow MCP.
+
+The repository contains the GitHub-hosted Tasks and temporary Sessions in
+`.github/`, and the Cloudflare Action Provider in `apps/actions-worker/`.
+Workflow MCP remains the authority for the public Action Contract, discovery,
+validation, authorization and orchestration. The Provider owns its native
+declarations and execution behavior.
+
+The Cloudflare Worker keeps its existing runtime service name,
+`cloudflare-actions`, and the Provider manifest's current source identity until
+the separately authorized production identity migration. Moving source code
+into this repository does not itself rename or deploy the Worker.
 
 Runtime behavior is defined by the workflows and tests. Production execution and authorization are managed separately.
+
+### Cloudflare Action Provider
+
+The existing `cloudflare-actions` Worker exposes the reviewed Bark and Email
+Actions through its private `ACTIONS` Service Binding. Its manifests, handlers,
+Wrangler configuration and compatibility notes live under `apps/actions-worker/`.
+
+Run the Provider's offline checks from the repository root:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm run check
+```
+
+The Provider's protected manual release remains in
+`.github/workflows/release-actions.yml`; merging source or passing CI does not
+publish it.
+
+Repository map and ownership boundaries are in [CONTEXT-MAP.md](CONTEXT-MAP.md).
 
 Ubuntu and Windows Sessions use the immutable Release Agent by default. The
 explicit `session_agent=rust-candidate` choice is for authorized acceptance,

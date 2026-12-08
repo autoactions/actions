@@ -1,0 +1,11 @@
+{
+  "name": "actions",
+  "private": true,
+  "packageManager": "pnpm@10.17.1",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "check": "node --experimental-strip-types --test scripts/actions-release-guard.test.mjs scripts/actions-protected-upgrade.test.mjs && node scripts/actions-release-guard.mjs source && pnpm --filter actions-worker check"
+  }
+}
