@@ -89,6 +89,10 @@ def main():
                  "-o", "PreferredAuthentications=password", "-o", "PubkeyAuthentication=no",
                  "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
                  f"{username}@127.0.0.1", "true"], timeout=10)
+            run(["sudo", "-n", "systemctl", "stop", unit], timeout=10)
+            state = run(["sudo", "-n", "systemctl", "is-active", unit], check=False, timeout=10)
+            if state.stdout.strip() not in ("inactive", "failed", "unknown", ""):
+                raise RuntimeError("isolated SSH ingress did not stop before the final Journal read")
             closed_at_ms = int(time.time() * 1000)
 
             # Read immediately after SSH exits, as the final idle-stop check does.
@@ -131,7 +135,10 @@ def main():
                 for record in accepted + opened
             )
             if closed_at < prior_activity or activity != closed_at:
-                raise RuntimeError("Hold did not return the latest PAM session close timestamp")
+                raise RuntimeError(
+                    "Hold final Journal read did not return the latest PAM close timestamp "
+                    f"(activity={activity}, close={closed_at}, query_ms={query_ms:.1f})"
+                )
             print("isolated password SSH: PASS")
             print("unprivileged current-user journal read: PASS")
             print("immediate post-close Hold timestamp matches PAM close event: PASS")
