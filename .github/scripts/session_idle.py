@@ -283,7 +283,7 @@ def ssh_journal_activity(since_ms, until_ms):
         since = datetime.fromtimestamp(since_ms / 1000, timezone.utc).isoformat()
         until = datetime.fromtimestamp(until_ms / 1000, timezone.utc).isoformat()
         available = subprocess.run(
-            ["journalctl", "--boot", "--lines=1", "--output=json", "--no-pager"],
+            ["journalctl", "--system", "--boot", "--lines=1", "--output=json", "--no-pager"],
             capture_output=True, text=True, check=True, timeout=5,
         )
         if available.stderr.strip() or not available.stdout.strip():
@@ -292,7 +292,7 @@ def ssh_journal_activity(since_ms, until_ms):
         if not isinstance(probe_record, dict) or not probe_record.get("_BOOT_ID"):
             raise ValueError("invalid current-boot Journal record")
         result = subprocess.run(
-            ["journalctl", "--boot", "--since", since, "--until", until,
+            ["journalctl", "--system", "--boot", "--since", since, "--until", until,
              "--output=json", "--no-pager", "_COMM=sshd", "+", "_COMM=sshd-session"],
             capture_output=True, text=True, check=True, timeout=5,
         )
