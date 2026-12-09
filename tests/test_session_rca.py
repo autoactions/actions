@@ -79,7 +79,7 @@ class Download:
 
 def settings(root, data):
     return {'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted',
-        'GITHUB_WORKFLOW': 'ubuntu', 'GITHUB_REPOSITORY': 'autoactions/actions',
+        'GITHUB_WORKFLOW': 'ubuntu', 'GITHUB_REPOSITORY': 'example/renamed-session-repo',
         'ATTEMPT_ID': '11111111-1111-4111-8111-111111111111',
         'WORKFLOW_ACTION_CLAIM_URL': 'https://workflow.lirtual.dpdns.org/github/action/claim',
         'ACTIONS_ID_TOKEN_REQUEST_URL': 'https://oidc.example.net/',
@@ -125,12 +125,14 @@ class SessionRcaBootstrapTests(unittest.TestCase):
     def test_release_comes_from_current_mcp_workers_repo(self):
         self.assertEqual(rca.REPOSITORY, 'lirtual/mcp-workers')
 
-    def test_untrusted_source_repository_cannot_register_session_agent(self):
-        for repository in ('lirtual/actions', 'autoactions/github-actions'):
+    def test_local_rca_startup_does_not_bind_to_repository_name(self):
+        # This is only the local Runner preflight. Workflow Worker authorization
+        # still verifies the signed OIDC repository and physical Attempt.
+        for repository in ('example/renamed-session-repo', 'another-owner/another-name'):
             with self.subTest(repository=repository):
                 result, calls = self.invoke(bundle(), {'GITHUB_REPOSITORY': repository})
-                self.assertEqual(result, 'denied')
-                self.assertEqual(calls, [])
+                self.assertIs(result, True)
+                self.assertEqual(len(calls), 1)
 
     def test_missing_ambient_oidc_audience_is_discovered_for_both_runners(self):
         for windows in (False, True):
@@ -340,7 +342,7 @@ class SessionRcaBootstrapTests(unittest.TestCase):
         self.assertEqual(len(argv), 1)
         self.assertTrue(Path(argv[0]).name == 'rca-session-linux-candidate')
         self.assertTrue(opts['start_new_session'])
-        self.assertEqual(opts['env']['GITHUB_REPOSITORY'], 'autoactions/actions')
+        self.assertEqual(opts['env']['GITHUB_REPOSITORY'], 'example/renamed-session-repo')
         self.assertEqual(opts['env']['SESSION_ACTION_RCA'], '1')
         self.assertTrue(opts['env']['BASH_ENV'].replace('\\', '/').endswith('/.config/session-actions/rca-env.bash'))
         self.assertTrue(opts['env']['PATH'].split(os.pathsep)[0].replace('\\', '/').endswith('/.local/bin'))

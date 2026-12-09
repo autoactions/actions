@@ -9,6 +9,12 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ("ubuntu", "windows", "chrome", "code-server", "openlist")
 
 class SessionWorkflowInvariants(unittest.TestCase):
+    def test_provider_coordination_uses_current_repository_context(self):
+        source = (ROOT / ".github/workflows/provider-ci.yml").read_text()
+        self.assertIn("CURRENT_REPOSITORY: ${{ github.repository }}", source)
+        self.assertIn('"$HEAD_REPOSITORY" == "$CURRENT_REPOSITORY"', source)
+        self.assertNotIn('"$HEAD_REPOSITORY" == lirtual/actions', source)
+
     def test_verify_action_inline_python_is_syntactically_valid(self):
         # Actionlint checks YAML, but not Python embedded in bash heredocs.
         source = (ROOT / ".github/workflows/verify-action.yml").read_text()

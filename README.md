@@ -149,6 +149,9 @@ overlaps Tailnet enrollment. Both wait for the bounded optional install before
 loading any CLI Secret as required by Spec #93. Known optional failures do not
 prevent authentication or Ready; an unknown installer state skips credential
 activation, preserving SSH/RDP readiness. The installer receives no CLI credentials.
+Local Session setup does not treat `GITHUB_REPOSITORY` as an authorization check;
+the Workflow Worker validates the signed OIDC identity and physical Attempt before
+granting Session access.
 Ubuntu retains Chinese fonts and local Profile restore while its own managed
 Chrome remains supported.
 

@@ -111,8 +111,8 @@ class UbuntuLoginShell(unittest.TestCase):
             self.assertEqual(shell.stat().st_mode & 0o777, 0o700)
             # Real first-level commands source the controlled loader
             # explicitly, not merely a nested Bash startup hook.
-            first_env = dict(fresh, GITHUB_ACTIONS="true",
-                             GITHUB_REPOSITORY="autoactions/github-actions",
+            first_env = dict(fresh, GITHUB_ACTIONS="true", GITHUB_WORKFLOW="ubuntu",
+                             GITHUB_REPOSITORY="example/renamed-session-repo",
                              SESSION_ACTION_RCA="1", BASH_ENV=str(loader))
             first = subprocess.run(
                 [str(shell), "-c",
@@ -123,7 +123,7 @@ class UbuntuLoginShell(unittest.TestCase):
             unreviewed = subprocess.run(
                 [str(shell), "-c",
                  'test -z "$GH_TOKEN" && test -z "$CLOUDFLARE_API_TOKEN"'],
-                env=dict(first_env, GITHUB_REPOSITORY="unreviewed/repo"),
+                env=dict(first_env, GITHUB_WORKFLOW="windows"),
                 text=True, capture_output=True)
             self.assertEqual(unreviewed.returncode, 0, unreviewed.stderr)
             malformed = subprocess.run([str(shell), "--unreviewed"],

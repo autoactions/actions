@@ -161,7 +161,7 @@ PROFILE
 #!/bin/bash
 if [[ $# -ne 2 || "$1" != "-c" ]]; then exit 125; fi
 if [[ "${GITHUB_ACTIONS:-}" == true &&
-      "${GITHUB_REPOSITORY:-}" == "autoactions/github-actions" &&
+      "${GITHUB_WORKFLOW:-}" == "ubuntu" &&
       "${SESSION_ACTION_RCA:-}" == "1" &&
       -f "$HOME/.config/session-actions/rca-env.bash" ]]; then
   . "$HOME/.config/session-actions/rca-env.bash"

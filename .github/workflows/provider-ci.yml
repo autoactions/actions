@@ -101,10 +101,11 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          CURRENT_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
           ref=main
-          if [[ "$EVENT_NAME" == pull_request && "$HEAD_REPOSITORY" == lirtual/actions && "$HEAD_REF" == coord/* ]] &&
+          if [[ "$EVENT_NAME" == pull_request && "$HEAD_REPOSITORY" == "$CURRENT_REPOSITORY" && "$HEAD_REF" == coord/* ]] &&
              git ls-remote --exit-code https://github.com/lirtual/mcp-workers.git "refs/heads/$HEAD_REF" >/dev/null 2>&1; then
             ref="$HEAD_REF"
           fi

@@ -484,7 +484,7 @@ def start(env=os.environ, opener=urllib.request.urlopen, launch=subprocess.Popen
     windows = sys.platform == "win32"
     workflow = "windows" if windows else "ubuntu"
     if (env.get("GITHUB_ACTIONS") != "true" or env.get("RUNNER_ENVIRONMENT") != "github-hosted"
-        or env.get("GITHUB_WORKFLOW") != workflow or env.get("GITHUB_REPOSITORY") != "autoactions/actions"
+        or env.get("GITHUB_WORKFLOW") != workflow
         or not env.get("ATTEMPT_ID")
         or not env.get("ACTIONS_ID_TOKEN_REQUEST_URL") or not env.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN")):
         raise BootstrapError("Unreviewed physical Session environment")
@@ -581,8 +581,7 @@ def main():
         if not BOOTSTRAP_SPAWNED and sys.platform != "win32" and \
            os.environ.get("GITHUB_ACTIONS") == "true" and \
            os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and \
-           os.environ.get("GITHUB_WORKFLOW") == "ubuntu" and \
-           os.environ.get("GITHUB_REPOSITORY") == "autoactions/actions":
+           os.environ.get("GITHUB_WORKFLOW") == "ubuntu":
             try:
                 marker = Path(os.environ["RUNNER_TEMP"]) / "session-rca-known-failed"
                 flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
