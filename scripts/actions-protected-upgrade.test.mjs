@@ -106,7 +106,7 @@ test('Provider/Consumer trust and reviewed retained-version constraints',()=>{
  assert.equal(verifyConsumerBinding({bindings}),true);
  assert.equal(verifyConsumerBinding({bindings:[
   {...service,environment:undefined},{...owner,environment:undefined}]}),true);
- for(const b of [[pin],[service],[owner],[...bindings,pin],
+ for(const b of [[pin],[service],[owner],[service,service],[owner,owner],[...bindings,pin],
   [...bindings,{...pin,name:'BARK_ACTION_DEPLOYMENT_ID'}],
   [...bindings,{...pin,name:'WEIXIN_ACTION_DEPLOYMENT_ID'}],
   [{...service,entrypoint:'Evil'},owner],

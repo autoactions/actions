@@ -56,6 +56,7 @@ export function verifyConsumerBinding(x){
  ]);
  const services=Array.isArray(b)?b.filter(v=>v.type==='service'):[];
  if(!Array.isArray(b)||services.length!==expected.size||
+    new Set(services.map(v=>v.name)).size!==expected.size||
     services.some(v=>{
       const reviewed=expected.get(v.name);
       return !reviewed||v.service!==reviewed.service||v.entrypoint!==reviewed.entrypoint||
