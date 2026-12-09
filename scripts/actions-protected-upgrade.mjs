@@ -50,10 +50,18 @@ export function verifyAdmissionState(x,operation){
 
 export function verifyConsumerBinding(x){
  const b=x?.bindings;
- if(!Array.isArray(b)||b.filter(v=>v.type==='service').length!==1||
-    b.filter(v=>v.name==='ACTIONS'&&v.type==='service'&&
-      v.service==='cloudflare-actions'&&v.entrypoint==='ActionsEntrypoint').length!==1)
-  fail('actual trusted Consumer ACTIONS Service Binding drift');
+ const expected=new Map([
+  ['ACTIONS',{service:'cloudflare-actions',entrypoint:'ActionsEntrypoint'}],
+  ['REMOTE_CONTROL_OWNER',{service:'remote-control-mcp-worker',entrypoint:'WorkflowOwnerControl'}],
+ ]);
+ const services=Array.isArray(b)?b.filter(v=>v.type==='service'):[];
+ if(!Array.isArray(b)||services.length!==expected.size||
+    services.some(v=>{
+      const reviewed=expected.get(v.name);
+      return !reviewed||v.service!==reviewed.service||v.entrypoint!==reviewed.entrypoint||
+        (v.environment!==undefined&&v.environment!=='production');
+    }))
+  fail('actual trusted Consumer Service Bindings drift');
  // The current Consumer selects the trusted live Provider; legacy static
  // deployment pins are outside the supported maintenance contract.
  if(b.some(v=>['ACTIONS_DEPLOYMENT_ID','WEIXIN_ACTION_DEPLOYMENT_ID',

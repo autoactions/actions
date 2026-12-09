@@ -17,9 +17,13 @@ const compatible={...env,ACTIONS_MAINTENANCE_OPERATION:'compatible-upgrade',
  ACTIONS_MAINTENANCE_QUIESCED:'false',ACTIONS_COMPATIBILITY_REVIEWED:'true'};
 const rollback={...env,ACTIONS_MAINTENANCE_OPERATION:'rollback',ACTIONS_ROLLBACK_TARGET_VERSION:target};
 const row=x=>[{success:true,results:[x]}];
-const service={name:'ACTIONS',type:'service',service:'cloudflare-actions',entrypoint:'ActionsEntrypoint'};
+const service={name:'ACTIONS',type:'service',service:'cloudflare-actions',
+ entrypoint:'ActionsEntrypoint',environment:'production'};
+const owner={name:'REMOTE_CONTROL_OWNER',type:'service',
+ service:'remote-control-mcp-worker',entrypoint:'WorkflowOwnerControl',
+ environment:'production'};
 const pin={name:'ACTIONS_DEPLOYMENT_ID',type:'plain_text',text:provider};
-const bindings=[service];
+const bindings=[service,owner];
 const versionBindings=[
  {name:'BARK_DEVICE_KEY',type:'secret_text'},{name:'BARK_ENCRYPTION_KEY',type:'secret_text'},
  {name:'CF_VERSION_METADATA',type:'version_metadata'},
@@ -100,9 +104,17 @@ test('compatible path accepts open Gate but frozen operations require full Drain
 
 test('Provider/Consumer trust and reviewed retained-version constraints',()=>{
  assert.equal(verifyConsumerBinding({bindings}),true);
- for(const b of [[pin],[service,pin],[service,{...pin,name:'BARK_ACTION_DEPLOYMENT_ID'}],
-  [service,{...pin,name:'WEIXIN_ACTION_DEPLOYMENT_ID'}],
-  [{...service,entrypoint:'Evil'}],[...bindings,{name:'OTHER',type:'service'}]])
+ assert.equal(verifyConsumerBinding({bindings:[
+  {...service,environment:undefined},{...owner,environment:undefined}]}),true);
+ for(const b of [[pin],[service],[owner],[...bindings,pin],
+  [...bindings,{...pin,name:'BARK_ACTION_DEPLOYMENT_ID'}],
+  [...bindings,{...pin,name:'WEIXIN_ACTION_DEPLOYMENT_ID'}],
+  [{...service,entrypoint:'Evil'},owner],
+  [service,{...owner,entrypoint:'Evil'}],
+  [service,{...owner,service:'unexpected'}],
+  [{...service,environment:'staging'},owner],
+  [service,{...owner,environment:'staging'}],
+  [...bindings,{name:'OTHER',type:'service'}],[service,owner,owner]])
   assert.throws(()=>verifyConsumerBinding({bindings:b}),/blocked/);
  assert.equal(verifyReviewedProviderVersion(version(provider),provider),true);
  const broken=[
@@ -138,7 +150,7 @@ test('frozen first cutover, compatible no-pause, and exact rollback preflights a
 test('preflight rejects live identity/gate/drain/pin drift and unreviewed rollback candidate',async()=>{
  const root='/client/v4/accounts/'+env.CLOUDFLARE_ACCOUNT_ID;
  const changes=[
-  {[root+'/workers/scripts/workflow-mcp-worker/settings']:{success:true,result:{bindings:[service,pin]}}},
+  {[root+'/workers/scripts/workflow-mcp-worker/settings']:{success:true,result:{bindings:[...bindings,pin]}}},
   {[root+'/workers/scripts/workflow-mcp-worker/settings']:{success:true,result:{bindings:[{...service,entrypoint:'Other'}]}}},
   {[root+'/workers/scripts/workflow-mcp-worker/deployments']:{success:true,result:{deployments:[]}}},
   {[root+'/d1/database/'+WF+'/query']:{success:true,result:row({state:'open',active_workflows:6,unsettled_runs:0})}},
