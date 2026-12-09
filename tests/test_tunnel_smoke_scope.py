@@ -54,6 +54,28 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(self.choose([".github/workflows/chrome.yml", ".github/workflows/openlist.yml"]), scope.BOTH)
         self.assertEqual(self.choose([".github/scripts/openlist-db-config.py"]), ())
 
+    def test_fixed_ubuntu_lifecycle_and_profile_do_not_start_live_tunnel(self):
+        # These paths are exercised offline/by local service smoke, not by the
+        # synthetic public or protected Cloudflare provisioning tests.
+        lifecycle = (
+            ".github/scripts/session_idle.py",
+            ".github/scripts/session_browser_cache.py",
+            ".github/scripts/session-browser-cache-crypto.mjs",
+            ".github/scripts/session_rca.py",
+            ".github/scripts/ubuntu-ssh.sh",
+            "tests/test_session_idle.py",
+            "tests/test_session_browser_cache.py",
+            "tests/test_session_rca.py",
+        )
+        self.assertEqual(self.choose(lifecycle), ())
+        self.assertEqual(self.choose([lifecycle[0], ".github/workflows/chrome.yml"]),
+                         ("protected",))
+        self.assertEqual(self.choose([lifecycle[1], ".github/workflows/openlist.yml"]),
+                         ("public",))
+        # A genuinely shared startup/admission change still demands both modes.
+        self.assertEqual(self.choose([lifecycle[0], ".github/scripts/session_action.py"]),
+                         scope.BOTH)
+
     def test_shared_first_contract_and_unknown_paths(self):
         for path in (".github/workflows/ci.yml", ".github/scripts/select-tunnel-smoke.py",
                      ".github/scripts/start-tunnel.sh", ".github/scripts/session_action.py",

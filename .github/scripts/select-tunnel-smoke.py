@@ -12,26 +12,29 @@ PROTECTED = {
     ".github/scripts/start-chrome.sh",
     ".github/scripts/start-code-server.sh",
     ".github/scripts/ubuntu_browser_gui.py",
-    ".github/scripts/session_idle.py",
-    ".github/scripts/session_browser_cache.py",
-    ".github/scripts/session-browser-cache-crypto.mjs",
-    ".github/scripts/session_rca.py",
-    ".github/scripts/ubuntu-ssh.sh",
     ".github/workflows/chrome.yml",
     ".github/workflows/code-server.yml",
     ".github/workflows/ubuntu.yml",
     "tests/test_chrome_startup_preparation.py",
     "tests/test_ubuntu_browser_gui.py",
     "tests/smoke_ubuntu_browser_gui.py",
-    "tests/test_session_idle.py",
-    "tests/test_session_browser_cache.py",
-    "tests/test_session_rca.py",
 }
 PUBLIC = {
     ".github/scripts/start-openlist.sh",
     ".github/workflows/openlist.yml",
 }
 UNRELATED = {
+# Fixed Ubuntu lifecycle, RCA bootstrap, SSH and encrypted Profile are covered by
+# offline/local integration checks; the live synthetic Tunnel job does not load
+# these files. Keep shared Tunnel/admission code fail-closed above.
+    ".github/scripts/session_idle.py",
+    ".github/scripts/session_browser_cache.py",
+    ".github/scripts/session-browser-cache-crypto.mjs",
+    ".github/scripts/session_rca.py",
+    ".github/scripts/ubuntu-ssh.sh",
+    "tests/test_session_idle.py",
+    "tests/test_session_browser_cache.py",
+    "tests/test_session_rca.py",
     "README.md",
     ".github/scripts/openlist-db-config.py",
     ".github/scripts/test-openlist-mysql.sh",
