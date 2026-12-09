@@ -14,7 +14,7 @@ const uncertainCodes=['E_INTERNAL_SERVER_ERROR','E_DELIVERY_FAILED'] as const;
 
 export const EMAIL_MANIFEST=Object.freeze({
  executor:'cloudflare',provider:'email',action:'email.send',version:1,
- source_repository:'lirtual/cloudflare-actions',service:'cloudflare-actions',
+ source_repository:'lirtual/actions',service:'cloudflare-actions',
  entrypoint:'ActionsEntrypoint',side_effect:'send_email_to_account_verified_recipient',
  max_input_bytes:MAX_INPUT_BYTES,
  error_codes:[...rejectionCodes,...uncertainCodes,'email_not_configured'],

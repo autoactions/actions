@@ -95,11 +95,26 @@ jobs:
       - name: Run Provider implementation checks
         if: steps.scope.outputs.provider == 'true'
         run: pnpm run check
-      - name: Checkout current Workflow Consumer source
+      - name: Select coordinated Workflow Consumer candidate
+        id: consumer-source
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          set -euo pipefail
+          ref=main
+          if [[ "$EVENT_NAME" == pull_request && "$HEAD_REPOSITORY" == lirtual/actions && "$HEAD_REF" == coord/* ]] &&
+             git ls-remote --exit-code https://github.com/lirtual/mcp-workers.git "refs/heads/$HEAD_REF" >/dev/null 2>&1; then
+            ref="$HEAD_REF"
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "Workflow Consumer source ref: $ref"
+      - name: Checkout current or coordinated Workflow Consumer source
         uses: actions/checkout@v4
         with:
           repository: lirtual/mcp-workers
-          ref: main
+          ref: ${{ steps.consumer-source.outputs.ref }}
           path: mcp-workers
           persist-credentials: false
       - name: Exclude Consumer checkout from Provider source status

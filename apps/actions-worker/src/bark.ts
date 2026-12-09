@@ -1,7 +1,7 @@
 /** Static Bark contract, mirrored exactly by the Workflow's reviewed catalog. */
 export const ACTION_MANIFEST=Object.freeze({
  executor:'cloudflare',provider:'bark',action:'bark.send_notification',version:1,
- source_repository:'lirtual/cloudflare-actions',service:'cloudflare-actions',
+ source_repository:'lirtual/actions',service:'cloudflare-actions',
  entrypoint:'ActionsEntrypoint',side_effect:'send_to_configured_owner_only',
  input_schema:{type:'object',additionalProperties:false,required:['body'],
   properties:{body:{type:'string'},title:{type:'string'},subtitle:{type:'string'},

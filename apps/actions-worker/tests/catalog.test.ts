@@ -11,8 +11,8 @@ test('private catalog exposes only the two retained exact contracts',async()=>{
  assert.deepEqual((await dispatcher.listActions()).map(x=>x.action_id),reviewed);
  assert.deepEqual(Object.keys(ACTION_CATALOG),reviewed);
  const pins={
-  'bark.send_notification':'937384e390cc9b90af734405569a0ca25fd6f3784aa15c0e7e276067f16f845c',
-  'email.send':'c0065f2b1ad554ab466f2f799380fc12af092f3f3dc89fbec8f5d410d47f49ef',
+  'bark.send_notification':'fa46e6999531a309aeed2e3a3661332303c704932391d8973d03a4f574f00cc4',
+  'email.send':'38c74e3e58c6c96d7b01274c2d01a990ad9ad3bb1baf76188100250b496dbf4f',
  };
  for(const actionId of reviewed){
   const result=await dispatcher.getContract(actionId);

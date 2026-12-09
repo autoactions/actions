@@ -126,7 +126,7 @@ class SessionRcaBootstrapTests(unittest.TestCase):
         self.assertEqual(rca.REPOSITORY, 'lirtual/mcp-workers')
 
     def test_untrusted_source_repository_cannot_register_session_agent(self):
-        result, calls = self.invoke(bundle(), {'GITHUB_REPOSITORY': 'lirtual/github-actions'})
+        result, calls = self.invoke(bundle(), {'GITHUB_REPOSITORY': 'lirtual/actions'})
         self.assertEqual(result, 'denied')
         self.assertEqual(calls, [])
 

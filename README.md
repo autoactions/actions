@@ -9,9 +9,9 @@ validation, authorization and orchestration. The Provider owns its native
 declarations and execution behavior.
 
 The Cloudflare Worker keeps its existing runtime service name,
-`cloudflare-actions`, and the Provider manifest's current source identity until
-the separately authorized production identity migration. Moving source code
-into this repository does not itself rename or deploy the Worker.
+`cloudflare-actions`. Provider manifests identify this repository as
+`lirtual/actions`; the production identity changes only through the coordinated
+Provider/Consumer release. Renaming the source repository does not itself deploy the Worker.
 
 Runtime behavior is defined by the workflows and tests. Production execution and authorization are managed separately.
 
@@ -198,7 +198,7 @@ container log payload is printed.
 Windows additionally restores an exact, Node-version-scoped cf CLI cache into a
 staging directory before the existing parallel installer. The installed file
 content digest is pinned in source, independently reproduced on fresh Runners
-([experiment](https://github.com/lirtual/github-actions/actions/runs/47027889109)).
+([experiment](https://github.com/lirtual/actions/actions/runs/47027889109)).
 Only a matching tree is moved into the CLI prefix, then its version is verified.
 Cache misses, invalid content, dependency drift or unsupported hosts retain the
 existing cold install. Only a matching npm prefix is saved, before credential
