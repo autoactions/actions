@@ -75,7 +75,7 @@ fs.writeFileSync(destination, Buffer.concat([
         output = self.root / "output"
         env = {"RUNNER_TEMP": str(self.root), "GITHUB_OUTPUT": str(output),
                "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
-               "GITHUB_WORKFLOW": "ubuntu", "GITHUB_REPOSITORY": "autoactions/github-actions",
+               "GITHUB_WORKFLOW": "ubuntu", "GITHUB_REPOSITORY": "autoactions/actions",
                "ATTEMPT_ID": "11111111-1111-4111-8111-111111111111",
                "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1",
                "SESSION_TAILSCALE_HOSTNAME": "session-ubuntu", "CACHE_RESTORE_OUTCOME": "success"}
@@ -130,7 +130,7 @@ fs.writeFileSync(destination, Buffer.concat([
         from unittest.mock import patch
         env = {"RUNNER_TEMP": str(self.root), "GITHUB_OUTPUT": str(self.root / "output"),
                "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
-               "GITHUB_WORKFLOW": "chrome", "GITHUB_REPOSITORY": "autoactions/github-actions",
+               "GITHUB_WORKFLOW": "chrome", "GITHUB_REPOSITORY": "autoactions/actions",
                "ATTEMPT_ID": "fixture", "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1"}
         with patch.dict(os.environ, env):
             for mode in ("independent", "shared", "unknown", ""):
@@ -156,7 +156,7 @@ fs.writeFileSync(destination, Buffer.concat([
         output = self.root / "output"
         with patch.dict(os.environ, {"RUNNER_TEMP": str(self.root), "GITHUB_OUTPUT": str(output),
                 "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
-                "GITHUB_WORKFLOW": "ubuntu", "GITHUB_REPOSITORY": "autoactions/github-actions",
+                "GITHUB_WORKFLOW": "ubuntu", "GITHUB_REPOSITORY": "autoactions/actions",
                 "ATTEMPT_ID": "fixture", "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1",
                 "SESSION_TAILSCALE_HOSTNAME": "session-ubuntu", "CACHE_RESTORE_OUTCOME": "failure"}):
             cache.session_cache("restore")
@@ -243,7 +243,7 @@ fs.writeFileSync(destination, Buffer.concat([
         output = self.root / "output"
         env = {"RUNNER_TEMP": str(self.root), "GITHUB_OUTPUT": str(output),
                "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
-               "GITHUB_WORKFLOW": "ubuntu", "GITHUB_REPOSITORY": "autoactions/github-actions",
+               "GITHUB_WORKFLOW": "ubuntu", "GITHUB_REPOSITORY": "autoactions/actions",
                "ATTEMPT_ID": "11111111-1111-4111-8111-111111111111",
                "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1",
                "SESSION_TAILSCALE_HOSTNAME": "session-ubuntu", "CACHE_RESTORE_OUTCOME": "success"}
@@ -338,7 +338,7 @@ fs.writeFileSync(destination, Buffer.concat([
         output = self.root / "output"
         env = {"RUNNER_TEMP": str(self.root), "GITHUB_OUTPUT": str(output),
                "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
-               "GITHUB_WORKFLOW": "ubuntu", "GITHUB_REPOSITORY": "autoactions/github-actions",
+               "GITHUB_WORKFLOW": "ubuntu", "GITHUB_REPOSITORY": "autoactions/actions",
                "ATTEMPT_ID": "fixture", "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1",
                "SESSION_TAILSCALE_HOSTNAME": "session-ubuntu",
                cache.KEY_ENV: self.key_value, cache.LEGACY_KEY_ENV: "43" * 32}

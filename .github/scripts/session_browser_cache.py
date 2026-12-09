@@ -20,7 +20,7 @@ CRYPTO = Path(__file__).with_name("session-browser-cache-crypto.mjs")
 def namespace(repository, browser):
     if browser not in ("chrome", "edge"):
         raise ValueError("unsupported browser")
-    # Actual execution repository, not the source or current physical Run.
+    # Cache scope stays tied to the original repository identity across physical Runs.
     return f"{repository}|fixed-ubuntu|{browser}"
 
 
@@ -209,7 +209,9 @@ def session_cache(mode):
     identity, root, storage = session_paths()
     profile = root / "browser-profile"
     encrypted = storage / "profile.enc"
-    scope = namespace(os.environ["GITHUB_REPOSITORY"], "chrome")
+    # This repository was renamed in place; retain the authenticated namespace
+    # of existing encrypted snapshots instead of treating them as a cache miss.
+    scope = namespace("autoactions/github-actions", "chrome")
     generation = os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"]
     if mode == "prepare":
         storage.mkdir(mode=0o700, exist_ok=False)

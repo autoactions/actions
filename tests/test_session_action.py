@@ -467,7 +467,7 @@ class SessionProtocolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as path:
             for workflow in ("ubuntu", "windows", "code-server", "chrome"):
                 env = self.settings()
-                env.update({"RUNNER_TEMP": path, "GITHUB_REPOSITORY": "autoactions/github-actions",
+                env.update({"RUNNER_TEMP": path, "GITHUB_REPOSITORY": "autoactions/actions",
                             "GITHUB_WORKFLOW": workflow, "DURATION_MINUTES": "7"})
                 with mock.patch.dict(os.environ, env, clear=True):
                     self.assertEqual(session.signed_status_payload(ATTEMPT, "ready"),
@@ -477,12 +477,13 @@ class SessionProtocolTests(unittest.TestCase):
                     os.environ["DURATION_MINUTES"] = "301"
                     with self.assertRaises(ValueError):
                         session.signed_status_payload(ATTEMPT, "ready")
-            old = self.settings()
-            old.update({"RUNNER_TEMP": path, "GITHUB_REPOSITORY": "lirtual/actions",
-                        "GITHUB_WORKFLOW": "ubuntu", "DURATION_MINUTES": "7"})
-            with mock.patch.dict(os.environ, old, clear=True):
-                self.assertEqual(session.signed_status_payload(ATTEMPT, "ready"),
-                                 {"attemptId": ATTEMPT})
+            for retired_repo in ("autoactions/github-actions", "lirtual/actions"):
+                old = self.settings()
+                old.update({"RUNNER_TEMP": path, "GITHUB_REPOSITORY": retired_repo,
+                            "GITHUB_WORKFLOW": "ubuntu", "DURATION_MINUTES": "7"})
+                with mock.patch.dict(os.environ, old, clear=True):
+                    self.assertEqual(session.signed_status_payload(ATTEMPT, "ready"),
+                                     {"attemptId": ATTEMPT})
             env = self.settings()
             env.update({"RUNNER_TEMP": path, "GITHUB_REPOSITORY": "lirtual/actions",
                         "GITHUB_WORKFLOW": "chrome", "DURATION_MINUTES": "8"})

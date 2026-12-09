@@ -28,10 +28,16 @@ class SessionIdleTests(unittest.TestCase):
 
     def fixed_stop_env(self):
         os.environ.update(GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted",
-                          GITHUB_WORKFLOW="ubuntu", GITHUB_REPOSITORY="autoactions/github-actions",
+                          GITHUB_WORKFLOW="ubuntu", GITHUB_REPOSITORY="autoactions/actions",
                           ATTEMPT_ID="attempt-one", GITHUB_RUN_ID="100", GITHUB_RUN_ATTEMPT="1",
                           SESSION_TAILSCALE_HOSTNAME="session-ubuntu")
         (Path(os.environ["RUNNER_TEMP"]) / "session-rca").mkdir(mode=0o700)
+
+    def test_runner_identity_accepts_current_repository_not_retired_name(self):
+        self.fixed_stop_env()
+        self.assertTrue(idle.reviewed_runner())
+        os.environ["GITHUB_REPOSITORY"] = "autoactions/github-actions"
+        self.assertFalse(idle.reviewed_runner())
 
     def test_explicit_stop_waits_for_request_shell_then_uses_snapshot_path(self):
         self.fixed_stop_env()
@@ -521,7 +527,7 @@ class SessionIdleTests(unittest.TestCase):
         from pathlib import Path
         with tempfile.TemporaryDirectory() as tmp:
             settings={'GITHUB_ACTIONS':'true','RUNNER_ENVIRONMENT':'github-hosted',
-                      'GITHUB_WORKFLOW':'ubuntu','GITHUB_REPOSITORY':'autoactions/github-actions',
+                      'GITHUB_WORKFLOW':'ubuntu','GITHUB_REPOSITORY':'autoactions/actions',
                       'ATTEMPT_ID':'11111111-1111-4111-8111-111111111111',
                       'GITHUB_RUN_ID':'100','GITHUB_RUN_ATTEMPT':'1','RUNNER_TEMP':tmp}
             now=1700000000000

@@ -27,7 +27,7 @@ def reviewed_runner(workflow="ubuntu"):
     return (os.getenv("GITHUB_ACTIONS") == "true"
             and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"
             and os.getenv("GITHUB_WORKFLOW") == workflow
-            and os.getenv("GITHUB_REPOSITORY") == "autoactions/github-actions"
+            and os.getenv("GITHUB_REPOSITORY") == "autoactions/actions"
             and os.getenv("ATTEMPT_ID")
             and os.getenv("GITHUB_RUN_ID", "").isdecimal()
             and os.getenv("GITHUB_RUN_ATTEMPT", "").isdecimal())
