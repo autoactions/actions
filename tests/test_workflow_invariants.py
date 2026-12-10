@@ -66,6 +66,29 @@ class SessionWorkflowInvariants(unittest.TestCase):
                 self.assertIn("session_action.py hold", yml)
                 self.assertEqual(len(re.findall(r"(?m)^  session:$", yml)), 1)
 
+    def test_shared_claim_url_uses_repository_variable(self):
+        # Session Claim and Ready share the job environment; Tasks use
+        # step-local bindings, including the verifier's signed result.
+        value = "${{ vars.WORKFLOW_ACTION_CLAIM_URL }}"
+        for name in WORKFLOWS:
+            with self.subTest(workflow=name):
+                source = (ROOT / ".github/workflows" / (name + ".yml")).read_text()
+                job_env = source.split("    steps:\n", 1)[0]
+                self.assertIn("      WORKFLOW_ACTION_CLAIM_URL: " + value,
+                              job_env.splitlines())
+
+        for name, step_name, key in (
+            ("download", "Claim approved physical GitHub Task before any privileged action",
+             "WORKFLOW_ACTION_CLAIM_URL"),
+            ("verify-action", "Claim approved physical Run before any task work", "CLAIM_URL"),
+            ("verify-action", "Submit small signed Task result after successful work", "CLAIM_URL"),
+        ):
+            with self.subTest(workflow=name, step=step_name):
+                source = (ROOT / ".github/workflows" / (name + ".yml")).read_text()
+                step = next(part for part in source.split("      - name: ")
+                            if part.startswith(step_name + "\n"))
+                self.assertIn("          " + key + ": " + value, step.splitlines())
+
     def test_duration_mode_opt_in_and_hard_bounded_default(self):
         for name in WORKFLOWS:
             with self.subTest(name=name):
