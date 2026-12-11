@@ -252,7 +252,8 @@ def check_mounts(api: OpenListAPI, source_base: str, destination_dir: str):
     storages = api.storages()
     source_mount, source_driver = storage_for_path(storages, source_base)
     destination_mount, destination_driver = storage_for_path(storages, destination_dir)
-    if source_driver != "pikpak" or destination_driver != "koofr":
+    koofr_mount = destination_mount == "/Koofr" and destination_driver in ("koofr", "webdav")
+    if source_driver != "pikpak" or not koofr_mount:
         raise TransferError("storage_validation", "expected_pikpak_to_koofr")
     if not relative_segments(source_base, source_mount) or not relative_segments(destination_dir, destination_mount):
         raise TransferError("storage_validation", "mount_root_not_allowed")

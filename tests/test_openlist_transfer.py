@@ -27,11 +27,14 @@ SHA256 = hashlib.sha256(CONTENT).hexdigest()
 
 class FakeAPI:
     def __init__(self, source_hash=SHA256, destination_hash=SHA256,
-                 submission_error=None, target_exists=False):
+                 submission_error=None, target_exists=False,
+                 destination_mount="/Koofr", destination_driver="WebDav"):
         self.source_hash = source_hash
         self.destination_hash = destination_hash
         self.submission_error = submission_error
         self.target_exists = target_exists
+        self.destination_mount = destination_mount
+        self.destination_driver = destination_driver
         self.source_present = True
         self.calls = []
         self.copy_calls = 0
@@ -41,7 +44,8 @@ class FakeAPI:
     def storages(self):
         return [
             {"mount_path": "/PikPak", "driver": "PikPak", "disabled": False},
-            {"mount_path": "/Koofr", "driver": "Koofr", "disabled": False},
+            {"mount_path": self.destination_mount, "driver": self.destination_driver,
+             "disabled": False},
         ]
 
     def list_dir(self, path):
@@ -145,6 +149,14 @@ class OpenListTransferTests(unittest.TestCase):
         ]
         self.assertEqual(transfer.storage_for_path(storages, SOURCE_BASE), ("/PikPak", "pikpak"))
         self.assertEqual(transfer.storage_for_path(storages, "/PikPak2/file"), ("/", "local"))
+
+    def test_koofr_webdav_mount_is_accepted_and_other_webdav_mount_is_rejected(self):
+        api = FakeAPI()
+        transfer.check_mounts(api, SOURCE_BASE, DEST_DIR)
+
+        other_webdav = FakeAPI(destination_mount="/Other")
+        with self.assertRaisesRegex(transfer.TransferError, "expected_pikpak_to_koofr"):
+            transfer.check_mounts(other_webdav, SOURCE_BASE, "/Other/Downloads")
 
     def test_delete_only_after_copy_task_and_matching_hash(self):
         api = FakeAPI()
