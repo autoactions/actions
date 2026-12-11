@@ -248,6 +248,23 @@ HTTP readiness is not sufficient for signed Ready: the existing administrator
 login and public Tunnel API checks remain required. No production database or
 container log payload is printed.
 
+### Cloud Download Task (Spec #217)
+
+The candidate `cloud-download` Task accepts `urls` (a JSON array of links),
+`path` (an existing OpenList destination directory), and `tool`
+(`aria2` by default or `PikPak`). Only the selected native tool is used;
+115 Open is not offered until its compatibility is verified.
+The shared digest-pinned OpenList aria2 image starts the integrated aria2
+daemon only for aria2 Tasks. The Task uses the existing database lock,
+signed Claim and result receipt, and never changes persistent tool settings.
+Each URL has an attempt-owned staging directory. All native download and
+transfer children must finish; existing identical destination files are
+reused, conflicting files are not overwritten, and owned staging is removed
+only after all destination content is verified. Unknown mutations are
+reconciled by reading actual state without automatic replay.
+The old entrypoints remain available until production acceptance and
+authorized cutover; do not use this candidate as evidence of that cutover.
+
 ### OpenList native transfer Task (Spec #205)
 
 The `openlist-transfer` GitHub Task uses the same pinned OpenList image,

@@ -615,6 +615,26 @@ class SessionWorkflowInvariants(unittest.TestCase):
         self.assertNotIn('print(result)', startup)
         self.assertNotIn('print(payload)', startup)
 
+    def test_cloud_download_claim_and_runtime_lifecycle(self):
+        source = (ROOT / ".github/workflows/cloud-download.yml").read_text()
+        claim = source.index("python3 .github/scripts/session_action.py claim")
+        start = source.index("bash .github/scripts/start-openlist.sh --cloud-download")
+        execute = source.index("python3 .github/scripts/cloud_download.py")
+        result = source.index("python3 .github/scripts/session_action.py result")
+        stop = source.index("bash .github/scripts/stop-openlist.sh")
+        self.assertTrue(claim < start < execute < result < stop)
+        self.assertNotIn("${{ secrets.", source[:claim])
+        self.assertIn("group: openlist-persistent-database", source)
+        self.assertIn("cancel-in-progress: false", source)
+        self.assertNotIn("start-tunnel", source)
+        self.assertIn("if: always()", source[result:])
+        self.assertIn("default: aria2", source)
+        self.assertNotIn("115 Cloud", source)
+        self.assertNotIn("115 Open", source)
+        self.assertNotIn("delete_source:", source)
+        self.assertNotIn("source_path:", source)
+        self.assertNotIn("destination_path:", source)
+
     def test_openlist_password_reset_requires_explicit_manual_recovery(self):
         startup = (ROOT / ".github/scripts/start-openlist.sh").read_text()
         session = (ROOT / ".github/workflows/openlist.yml").read_text()
@@ -716,7 +736,7 @@ class SessionWorkflowInvariants(unittest.TestCase):
         self.assertIn("864c5d01c808ade57e4d12c708717be7a187219fded60428f263b9e2da9f6b48", code)
         self.assertIn("sha256sum -c -", code)
         image = (ROOT / ".github/scripts/start-openlist.sh").read_text()
-        self.assertIn("openlistteam/openlist@sha256:c555c6e1c8af2aead38ed12ec761ac077fdf046d19cf033414be8e056aec6b64", image)
+        self.assertIn("openlistteam/openlist@sha256:3d6df7eac92fd35909672fb2acab1db17e8d66bcb13abfdc12ad479de2928b41", image)
         self.assertNotIn("openlistteam/openlist:v4.2.6", image)
 
 

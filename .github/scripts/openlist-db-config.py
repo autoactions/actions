@@ -61,6 +61,7 @@ def main() -> int:
             config["tasks"] = {
                 "download": {"max_retry": 0, "task_persistant": False},
                 "copy": {"max_retry": 0, "task_persistant": False},
+                "transfer": {"max_retry": 0, "task_persistant": False},
                 "allow_retry_canceled": False,
             }
         fd = os.open(str(output), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)

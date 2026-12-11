@@ -61,9 +61,11 @@ def read_private_token(path: pathlib.Path) -> str:
 
 
 class Receipt:
+    result_file_name = RESULT_FILE_NAME
+
     def __init__(self, attempt_id: str):
         temp = pathlib.Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
-        self.path = temp / RESULT_FILE_NAME
+        self.path = temp / self.result_file_name
         self.value: dict = {
             "attempt_id": attempt_id,
             "status": "running",

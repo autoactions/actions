@@ -3,10 +3,12 @@ set -euo pipefail
 
 reset_admin=false
 task_runtime=false
+cloud_download=false
 case "${1:-}" in
   '') test "$#" -eq 0 ;;
   --reset-admin) test "$#" -eq 1; reset_admin=true ;;
   --task-runtime) test "$#" -eq 1; task_runtime=true ;;
+  --cloud-download) test "$#" -eq 1; task_runtime=true; if [[ "${CLOUD_TOOL:-aria2}" == aria2 ]]; then cloud_download=true; fi ;;
   *) echo 'Unsupported OpenList startup mode' >&2; exit 1 ;;
 esac
 
@@ -128,7 +130,7 @@ export OPENLIST_ADMIN_PASSWORD="$SESSION_SERVICE_PASSWORD"
 unset SESSION_SERVICE_PASSWORD
 
 # Pin the OpenList image for service and explicit administrator recovery.
-image='openlistteam/openlist@sha256:c555c6e1c8af2aead38ed12ec761ac077fdf046d19cf033414be8e056aec6b64'
+image='openlistteam/openlist@sha256:3d6df7eac92fd35909672fb2acab1db17e8d66bcb13abfdc12ad479de2928b41'
 mount="type=bind,source=$RUNNER_TEMP/openlist-data,target=/opt/openlist/data"
 # Explicit acquisition separates image cold-pull time from database bootstrap.
 # Reuse an already cached, digest-pinned image without a registry round trip.
@@ -166,6 +168,7 @@ docker run --detach --rm --name session-openlist \
   --publish 127.0.0.1:5244:5244 \
   --mount "$mount" \
   --env OPENLIST_ADMIN_PASSWORD \
+  --env "RUN_ARIA2=$cloud_download" \
   "$image" >/dev/null
 printf 'OpenList container launch: %ds\n' "$((SECONDS - service_started))"
 http_started=$SECONDS

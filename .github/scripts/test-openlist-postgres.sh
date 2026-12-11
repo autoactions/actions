@@ -184,13 +184,12 @@ from pathlib import Path
 cfg=json.loads(Path(sys.argv[1]).read_text())
 assert cfg["force"] is True
 tasks=cfg["tasks"]
-for kind in ("download","copy"):
+for kind in ("download","copy","transfer"):
     assert tasks[kind]["workers"] == 5
     assert tasks[kind]["max_retry"] == 0
     assert tasks[kind]["task_persistant"] is False
 assert tasks["allow_retry_canceled"] is False
 assert tasks["transfer"]["workers"] == 5
-assert tasks["transfer"]["max_retry"] == 2
 print("OpenList loaded task-specific retry and persistence config: verified")
 PYCONFIG
 for stage in 'OpenList config and PostgreSQL preflight' 'OpenList pinned image acquisition' \
@@ -233,6 +232,38 @@ assert api.find_name("/ci-target","fixture.txt") is not None
 transfer.verify_target_after_source_removal(api.get_file("/ci-target/fixture.txt"),target,evidence,deadline)
 print("Native numeric Copy state, empty listing, content verification and source removal: verified")
 PYNATIVE
+# A persisted historical record must remain unchanged, not be restored or
+# rewritten by the new Task managers.
+for kind in download transfer copy; do
+  db "DELETE FROM public.x_task_items WHERE key='$kind'"
+  db "INSERT INTO public.x_task_items (key,persist_data) VALUES ('$kind','[{\"id\":\"historical-fixture-$kind\"}]')"
+done
+historical_tasks="$(db "SELECT key||':'||persist_data FROM public.x_task_items WHERE key IN ('download','transfer','copy') ORDER BY key")"
+# Restart with the integrated aria2 daemon, preserving the same disposable DB.
+command docker rm -f session-openlist >/dev/null
+rm -f "$RUNNER_TEMP/openlist-data/config.json" "$RUNNER_TEMP/openlist-data/task-token"
+bash .github/scripts/start-openlist.sh --cloud-download
+mkdir -p "$tmp/http-fixture"
+printf 'cloud download fixture one\n' > "$tmp/http-fixture/one.txt"
+printf 'cloud download fixture two\n' > "$tmp/http-fixture/two.txt"
+python3 -m http.server 18097 --bind "$gateway" --directory "$tmp/http-fixture" >"$tmp/http.log" 2>&1 &
+fixture_pid=$!
+trap 'kill "$fixture_pid" 2>/dev/null || true; cleanup' EXIT
+for _ in $(seq 1 20); do
+  if curl -fsS "http://$gateway:18097/one.txt" >/dev/null; then break; fi
+  sleep 1
+done
+export ATTEMPT_ID=12345678-1234-4234-8234-123456789abc CLOUD_PATH=/ci-target CLOUD_TOOL=aria2
+export CLOUD_URLS="[\"http://$gateway:18097/one.txt\",\"http://$gateway:18097/two.txt\"]"
+# Bound test runtime; production uses its ordinary Task deadline.
+timeout 150 python3 .github/scripts/cloud_download.py
+cmp "$tmp/http-fixture/one.txt" "$RUNNER_TEMP/openlist-data/ci-target/one.txt"
+cmp "$tmp/http-fixture/two.txt" "$RUNNER_TEMP/openlist-data/ci-target/two.txt"
+test ! -e "$RUNNER_TEMP/openlist-data/ci-target/_cloud-download-$ATTEMPT_ID"
+echo 'Cloud Download real native batch HTTP and independent readback: verified'
+CI_HTTP_GATEWAY="$gateway" python3 tests/smoke_cloud_download_magnet.py
+test "$(db "SELECT key||':'||persist_data FROM public.x_task_items WHERE key IN ('download','transfer','copy') ORDER BY key")" = "$historical_tasks"
+echo 'Historical task records retained without replay: verified'
 bash .github/scripts/stop-openlist.sh
 test ! -e "$RUNNER_TEMP/openlist-data"
 if command docker ps -a --format '{{.Names}}' | grep -Fxq session-openlist; then

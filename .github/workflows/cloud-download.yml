@@ -1,0 +1,107 @@
+name: cloud-download
+on:
+  workflow_dispatch:
+    inputs:
+      attempt_id:
+        description: Server-owned logical Attempt ID
+        type: string
+        required: true
+      dispatch_id:
+        description: Server-owned dispatch correlation ID
+        type: string
+        required: true
+      capability_id:
+        description: Server-owned execution capability
+        type: string
+        required: true
+      urls:
+        description: JSON array of download links
+        type: string
+        required: true
+      path:
+        description: Existing OpenList destination directory
+        type: string
+        required: true
+      tool:
+        description: OpenList native offline download tool
+        type: choice
+        default: aria2
+        required: false
+        options:
+          - aria2
+          - PikPak
+
+env:
+  WORKFLOW_ACTION_PUBLIC: "true"
+  WORKFLOW_ACTION_TYPE: task
+  WORKFLOW_ACTION_OUTPUT_KIND: none
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    concurrency:
+      group: openlist-persistent-database
+      cancel-in-progress: false
+    steps:
+      - name: Checkout pinned dispatched revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Claim approved physical GitHub Task before any privileged action
+        shell: bash
+        env:
+          ATTEMPT_ID: ${{ inputs.attempt_id }}
+          DISPATCH_ID: ${{ inputs.dispatch_id }}
+          CAPABILITY_ID: ${{ inputs.capability_id }}
+          WORKFLOW_ACTION_CLAIM_URL: ${{ vars.WORKFLOW_ACTION_CLAIM_URL }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/session_action.py claim
+
+      - name: Start shared OpenList Runtime for the bounded Task
+        shell: bash
+        env:
+          SESSION_SERVICE_PASSWORD: ${{ secrets.SESSION_SERVICE_PASSWORD }}
+          OPENLIST_DATABASE_URI: ${{ secrets.OPENLIST_DATABASE_URI }}
+          CLOUD_TOOL: ${{ inputs.tool }}
+        run: |
+          set -euo pipefail
+          bash .github/scripts/start-openlist.sh --cloud-download
+
+      - name: Execute native offline downloads, verified transfer, and source cleanup
+        id: download
+        shell: bash
+        env:
+          ATTEMPT_ID: ${{ inputs.attempt_id }}
+          CLOUD_URLS: ${{ inputs.urls }}
+          CLOUD_PATH: ${{ inputs.path }}
+          CLOUD_TOOL: ${{ inputs.tool }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/cloud_download.py
+
+      - name: Submit signed bounded Task receipt
+        if: always() && steps.download.outcome != 'skipped'
+        continue-on-error: true
+        shell: bash
+        env:
+          ATTEMPT_ID: ${{ inputs.attempt_id }}
+          DISPATCH_ID: ${{ inputs.dispatch_id }}
+          CAPABILITY_ID: ${{ inputs.capability_id }}
+          WORKFLOW_ACTION_CLAIM_URL: ${{ vars.WORKFLOW_ACTION_CLAIM_URL }}
+          TASK_RESULT_FILE: ${{ runner.temp }}/cloud-download-result.json
+        run: python3 .github/scripts/session_action.py result
+
+      - name: Remove this Runner's OpenList service and private local credentials
+        if: always()
+        shell: bash
+        run: |
+          bash .github/scripts/stop-openlist.sh
+          rm -f "$RUNNER_TEMP/cloud-download-result.json" "$RUNNER_TEMP/cloud-download-result.json.tmp"
