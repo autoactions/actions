@@ -124,6 +124,13 @@ users="$(db 'SELECT count(*) FROM public.x_users')"
 settings="$(db 'SELECT count(*) FROM public.x_setting_items')"
 test "$users" -ge 2; test "$settings" -gt 0
 check_migrated
+python3 - "$RUNNER_TEMP/openlist-data/config.json" <<'PYCONFIG'
+import json,sys
+from pathlib import Path
+tasks=json.loads(Path(sys.argv[1]).read_text())["tasks"]
+assert tasks["download"]["max_retry"] == 1
+assert tasks["copy"]["max_retry"] == 2
+PYCONFIG
 command docker rm -f session-openlist >/dev/null
 # Real runtime TLS negative cases, without the production preflight or secrets.
 cfg="$RUNNER_TEMP/openlist-data"
@@ -168,18 +175,69 @@ assert stat.S_ISREG(st.st_mode) and stat.S_IMODE(st.st_mode)==0o600
 assert st.st_uid==os.getuid() and 1<=st.st_size<=4096
 assert p.read_text(encoding='utf-8')
 PY
-runtime_env="$(command docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' session-openlist)"
-for setting in TASKS_DOWNLOAD_MAX_RETRY=0 TASKS_DOWNLOAD_TASK_PERSISTANT=false \
-              TASKS_COPY_MAX_RETRY=0 TASKS_COPY_TASK_PERSISTANT=false \
-              TASKS_ALLOW_RETRY_CANCELED=false; do
-  [[ "$runtime_env" == *"$setting"* ]]
-done
+# OpenList rewrites config.json from its loaded configuration before starting
+# its managers (force=true). Defaults populated by the native runtime prove
+# this is readback after parsing, not merely our input fixture.
+python3 - "$RUNNER_TEMP/openlist-data/config.json" <<'PYCONFIG'
+import json,sys
+from pathlib import Path
+cfg=json.loads(Path(sys.argv[1]).read_text())
+assert cfg["force"] is True
+tasks=cfg["tasks"]
+for kind in ("download","copy"):
+    assert tasks[kind]["workers"] == 5
+    assert tasks[kind]["max_retry"] == 0
+    assert tasks[kind]["task_persistant"] is False
+assert tasks["allow_retry_canceled"] is False
+assert tasks["transfer"]["workers"] == 5
+assert tasks["transfer"]["max_retry"] == 2
+print("OpenList loaded task-specific retry and persistence config: verified")
+PYCONFIG
 for stage in 'OpenList config and PostgreSQL preflight' 'OpenList pinned image acquisition' \
              'OpenList container launch' 'OpenList local HTTP readiness' 'OpenList admin login verification'; do
   grep -Eq "^$stage: [0-9]+s$" "$tmp/task-startup.log"
 done
-command docker rm -f session-openlist >/dev/null
-rm -rf "$RUNNER_TEMP/openlist-data"
+# Exercise the real pinned API against disposable Local mounts, without
+# cloud accounts or consuming any offline-download quota.
+mkdir -p "$RUNNER_TEMP/openlist-data/ci-source" "$RUNNER_TEMP/openlist-data/ci-target"
+printf 'synthetic transfer content\n' > "$RUNNER_TEMP/openlist-data/ci-source/fixture.txt"
+python3 - "$RUNNER_TEMP/openlist-data/task-token" <<'PYNATIVE'
+import importlib.util,json,sys,time
+from pathlib import Path
+spec=importlib.util.spec_from_file_location("transfer", ".github/scripts/openlist_transfer.py")
+transfer=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(transfer)
+api=transfer.OpenListAPI(Path(sys.argv[1]).read_text())
+for name in ("source","target"):
+    api.call("/api/admin/storage/create",method="POST",payload={
+        "mount_path":"/ci-"+name,"driver":"Local","web_proxy":True,
+        "addition":json.dumps({"root_folder_path":"/opt/openlist/data/ci-"+name,
+                               "thumbnail":False,"show_hidden":True,"mkdir_perm":"777"}),
+    })
+assert api.list_dir("/ci-target") == []
+assert api.find_name("/ci-target","fixture.txt") is None
+source=api.get_file("/ci-source/fixture.txt")
+result=api.call("/api/fs/copy",method="POST",payload={
+    "src_dir":"/ci-source","dst_dir":"/ci-target","names":["fixture.txt"],
+    "overwrite":False,"skip_existing":False,"merge":False,
+})
+task_id=result["tasks"][0]["id"]
+deadline=time.monotonic()+60
+transfer.POLL_INTERVAL=1
+assert transfer.wait_task(api,"copy",task_id,deadline)["state"] == 2
+target=api.get_file("/ci-target/fixture.txt")
+evidence=transfer.integrity(api,"/ci-source/fixture.txt","/ci-target/fixture.txt",source,target,deadline)
+api.call("/api/fs/remove",method="POST",payload={"dir":"/ci-source","names":["fixture.txt"]})
+assert api.find_name("/ci-source","fixture.txt") is None
+assert api.find_name("/ci-target","fixture.txt") is not None
+transfer.verify_target_after_source_removal(api.get_file("/ci-target/fixture.txt"),target,evidence,deadline)
+print("Native numeric Copy state, empty listing, content verification and source removal: verified")
+PYNATIVE
+bash .github/scripts/stop-openlist.sh
+test ! -e "$RUNNER_TEMP/openlist-data"
+if command docker ps -a --format '{{.Names}}' | grep -Fxq session-openlist; then
+  echo 'Shared cleanup left the service running' >&2; exit 1
+fi
 test "$(db 'SELECT count(*) FROM public.x_users')" = "$users"
 test "$(count_tables)" = 8
 check_migrated

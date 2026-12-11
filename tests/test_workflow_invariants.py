@@ -573,7 +573,7 @@ class SessionWorkflowInvariants(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/openlist.yml").read_text()
         self.assertIn("OPENLIST_DATABASE_URI: ${{ secrets.OPENLIST_DATABASE_URI }}", workflow)
         self.assertNotIn("OPENLIST_DATABASE_CA", workflow)
-        self.assertIn('rm -f "$RUNNER_TEMP/openlist-data/config.json"', workflow)
+        self.assertIn("bash .github/scripts/stop-openlist.sh", workflow)
 
     def test_openlist_ready_requires_admin_authentication(self):
         # The real Ubuntu service smoke runs this script with an isolated,
@@ -601,10 +601,9 @@ class SessionWorkflowInvariants(unittest.TestCase):
         session = (ROOT / ".github/workflows/openlist.yml").read_text()
         transfer = (ROOT / ".github/workflows/openlist-transfer.yml").read_text()
         self.assertIn("--task-runtime", startup)
-        self.assertIn("TASKS_DOWNLOAD_MAX_RETRY=0", startup)
-        self.assertIn("TASKS_DOWNLOAD_TASK_PERSISTANT=false", startup)
-        self.assertIn("TASKS_COPY_MAX_RETRY=0", startup)
-        self.assertIn("TASKS_COPY_TASK_PERSISTANT=false", startup)
+        self.assertIn("config_args+=(--task-runtime)", startup)
+        self.assertNotIn("TASKS_DOWNLOAD_MAX_RETRY", startup)
+        self.assertNotIn("TASKS_COPY_MAX_RETRY", startup)
         self.assertIn("OPENLIST_TASK_TOKEN_FILE", startup)
         self.assertIn("O_EXCL", startup)
         self.assertEqual(startup.count("/api/auth/login"), 1)

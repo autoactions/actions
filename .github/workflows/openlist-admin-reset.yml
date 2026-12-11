@@ -44,6 +44,4 @@ jobs:
       - name: Remove isolated recovery service and credentials
         if: always()
         shell: bash
-        run: |
-          docker rm --force session-openlist >/dev/null 2>&1 || true
-          rm -rf "$RUNNER_TEMP/openlist-data"
+        run: bash .github/scripts/stop-openlist.sh

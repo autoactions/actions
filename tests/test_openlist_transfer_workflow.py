@@ -42,8 +42,14 @@ class OpenListTransferWorkflowTests(unittest.TestCase):
         self.assertIn("if: always() && steps.transfer.outcome != 'skipped'", WORKFLOW[result:])
         self.assertIn("continue-on-error: true", WORKFLOW[result:cleanup])
         self.assertIn("session_action.py result", WORKFLOW[result:cleanup])
-        self.assertIn("docker rm --force session-openlist", WORKFLOW[cleanup:])
-        self.assertIn('rm -rf "$RUNNER_TEMP/openlist-data"', WORKFLOW[cleanup:])
+        for name in ("openlist", "openlist-admin-reset", "openlist-transfer"):
+            source = (ROOT / ".github/workflows" / (name + ".yml")).read_text()
+            self.assertEqual(source.count("bash .github/scripts/stop-openlist.sh"), 1)
+            self.assertNotIn("docker rm --force session-openlist", source)
+            self.assertNotIn('rm -rf "$RUNNER_TEMP/openlist-data"', source)
+        cleanup_script = (ROOT / ".github/scripts/stop-openlist.sh").read_text()
+        self.assertIn("docker rm --force session-openlist", cleanup_script)
+        self.assertIn('rm -rf "${RUNNER_TEMP:?}/openlist-data"', cleanup_script)
 
 
 if __name__ == "__main__":

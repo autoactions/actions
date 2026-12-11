@@ -20,7 +20,11 @@ fi
 umask 077
 startup_started=$SECONDS
 mkdir -p "$RUNNER_TEMP/openlist-data"
-python3 .github/scripts/openlist-db-config.py "$RUNNER_TEMP/openlist-data/config.json"
+config_args=("$RUNNER_TEMP/openlist-data/config.json")
+if [[ "$task_runtime" == true ]]; then
+  config_args+=(--task-runtime)
+fi
+python3 .github/scripts/openlist-db-config.py "${config_args[@]}"
 python3 - "$RUNNER_TEMP/openlist-data/config.json" <<'PREFLIGHT'
 import json
 import os
@@ -153,11 +157,7 @@ if [[ "$reset_admin" == true ]]; then
 fi
 service_started=$SECONDS
 
-task_env=()
 if [[ "$task_runtime" == true ]]; then
-  task_env+=(--env TASKS_DOWNLOAD_MAX_RETRY=0 --env TASKS_DOWNLOAD_TASK_PERSISTANT=false
-    --env TASKS_COPY_MAX_RETRY=0 --env TASKS_COPY_TASK_PERSISTANT=false
-    --env TASKS_ALLOW_RETRY_CANCELED=false)
   export OPENLIST_TASK_TOKEN_FILE="$RUNNER_TEMP/openlist-data/task-token"
 fi
 
@@ -166,7 +166,6 @@ docker run --detach --rm --name session-openlist \
   --publish 127.0.0.1:5244:5244 \
   --mount "$mount" \
   --env OPENLIST_ADMIN_PASSWORD \
-  "${task_env[@]}" \
   "$image" >/dev/null
 printf 'OpenList container launch: %ds\n' "$((SECONDS - service_started))"
 http_started=$SECONDS

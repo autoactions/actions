@@ -70,6 +70,43 @@ class Receipt:
             "stage": "input_validation",
         }
         self._write(initial=True)
+        self._checkpoint()
+
+    def _checkpoint(self):
+        # A failed or interrupted GitHub Task may have no Workflow result.
+        # Preserve only safe recovery evidence in the existing Job log:
+        # never include URLs, paths, filenames, tokens or content digests.
+        keys = ("attempt_id", "stage", "status", "reason",
+                "source_directory_create_submitted", "source_directory_created",
+                "download_submitted", "download_task_id", "download_completed",
+                "source_file_observed", "copy_submitted", "copy_task_id",
+                "copy_completed", "copy_reconciled", "copy_skipped_identical",
+                "target_verified", "source_delete_requested", "source_delete_submitted",
+                "source_deleted", "delete_reconciled", "target_readable_after_delete")
+        safe = {key: self.value[key] for key in keys if key in self.value}
+        resume = {
+            "source_directory_create": "inspect_attempt_directory_before_download",
+            "download_submit": "reconcile_download_submission_no_replay",
+            "download_wait": "poll_existing_download_task_only",
+            "source_inspection": "inspect_source_before_copy",
+            "source_ready": "inspect_destination_before_copy",
+            "destination_preflight": "inspect_destination_before_copy",
+            "copy_submit": "reconcile_copy_submission_no_replay",
+            "copy_wait": "poll_existing_copy_task_only",
+            "copy_verify": "verify_target_before_source_deletion",
+            "target_verified": "verify_source_and_delete_option_before_deletion",
+            "source_delete": "reconcile_source_deletion_no_replay",
+            "completed": "none",
+        }.get(self.value.get("stage"), "read_only_reconcile_before_replay")
+        if (self.value.get("stage") == "target_verified"
+                and not self.value.get("source_delete_requested", False)):
+            resume = "keep_source_and_finish_without_delete"
+        safe["resume_condition"] = resume
+        try:
+            print("OpenList transfer checkpoint: " + json.dumps(safe, separators=(",", ":")),
+                  flush=True)
+        except OSError:
+            pass
 
     def _write(self, initial: bool = False):
         data = json.dumps(self.value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -105,6 +142,7 @@ class Receipt:
     def update(self, **fields):
         self.value.update(fields)
         self._write()
+        self._checkpoint()
 
 
 def valid_path(value: str) -> bool:
@@ -176,30 +214,40 @@ class OpenListAPI:
             raise TransferError("openlist_api", "operation_rejected")
         return result.get("data")
 
-    def list_dir(self, path: str) -> list[dict]:
-        data = self.call("/api/fs/list", query={"path": path, "refresh": "true", "page": 1, "per_page": 100})
+    def list_page(self, path: str, page: int) -> tuple[list[dict], int]:
+        # ListReq.Refresh is a JSON-only field in the pinned OpenList.
+        data = self.call("/api/fs/list", method="POST", payload={
+            "path": path, "refresh": True, "page": page, "per_page": 100,
+        })
         content = data.get("content") if type(data) is dict else None
         total = data.get("total") if type(data) is dict else None
-        if (not isinstance(content, list) or len(content) > 100 or type(total) is not int
-                or total != len(content)):
+        if type(total) is not int or total < 0 or total > 100000:
             raise TransferError("file_inspection", "listing_invalid")
-        if any(type(item) is not dict or not isinstance(item.get("name"), str) for item in content):
+        expected = min(100, max(0, total - (page - 1) * 100))
+        # OpenList serializes an empty Go slice as null.
+        if type(data) is dict and "content" in data and content is None and expected == 0:
+            content = []
+        if (not isinstance(content, list) or len(content) != expected
+                or any(type(item) is not dict or not isinstance(item.get("name"), str)
+                       for item in content)):
+            raise TransferError("file_inspection", "listing_invalid")
+        return content, total
+
+    def list_dir(self, path: str) -> list[dict]:
+        content, total = self.list_page(path, 1)
+        if total != len(content):
             raise TransferError("file_inspection", "listing_invalid")
         return content
 
     def find_name(self, path: str, name: str) -> dict | None:
-        # Inspect only as many bounded pages as needed; large destination
-        # directories remain usable without assuming an absent first-page item.
+        # Never infer absence from a partial listing.
+        previous_total = None
         for page in range(1, 1001):
-            data = self.call("/api/fs/list", query={
-                "path": path, "refresh": "true", "page": page, "per_page": 100,
-            })
-            content = data.get("content") if type(data) is dict else None
-            total = data.get("total") if type(data) is dict else None
-            if (not isinstance(content, list) or len(content) > 100 or type(total) is not int
-                    or total < 0 or total > 100000):
-                raise TransferError("file_inspection", "listing_invalid")
-            matches = [item for item in content if type(item) is dict and item.get("name") == name]
+            content, total = self.list_page(path, page)
+            if previous_total is not None and total != previous_total:
+                raise TransferError("file_inspection", "listing_changed")
+            previous_total = total
+            matches = [item for item in content if item["name"] == name]
             if len(matches) > 1:
                 raise TransferError("file_inspection", "listing_ambiguous")
             if matches:
@@ -294,7 +342,7 @@ def hash_info(meta: dict) -> dict[str, str]:
     return valid
 
 
-def stream_sha256(raw_url: str, expected_size: int, deadline: float) -> str:
+def open_file_response(raw_url: str, deadline: float, probe: bool = False):
     current = raw_url
     for redirects in range(6):
         parsed = urllib.parse.urlsplit(current)
@@ -302,7 +350,12 @@ def stream_sha256(raw_url: str, expected_size: int, deadline: float) -> str:
         if (parsed.username is not None or parsed.password is not None or parsed.fragment
                 or (parsed.scheme != "https" and not (loopback and parsed.scheme == "http"))):
             raise TransferError("integrity_check", "download_url_invalid")
-        request = urllib.request.Request(current, headers={"User-Agent": "lirtual-openlist-transfer/1.0"})
+        if time.monotonic() >= deadline:
+            raise TransferError("integrity_check", "operation_deadline", "unknown")
+        headers = {"User-Agent": "lirtual-openlist-transfer/1.0"}
+        if probe:
+            headers["Range"] = "bytes=0-0"
+        request = urllib.request.Request(current, headers=headers)
         try:
             response = FILE_OPENER.open(request, timeout=API_TIMEOUT)
         except urllib.error.HTTPError as failure:
@@ -317,32 +370,63 @@ def stream_sha256(raw_url: str, expected_size: int, deadline: float) -> str:
             raise TransferError("integrity_check", "download_http_error") from None
         except Exception:
             raise TransferError("integrity_check", "download_unavailable") from None
-        if response.status != 200:
+        if response.status != 200 and not (probe and response.status == 206):
             response.close()
             raise TransferError("integrity_check", "download_http_error")
-        digest = hashlib.sha256()
-        total = 0
-        try:
-            while True:
-                if time.monotonic() >= deadline:
-                    raise TransferError("integrity_check", "operation_deadline", "unknown")
-                chunk = response.read(1024 * 1024)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > expected_size:
-                    raise TransferError("integrity_check", "content_size_mismatch")
-                digest.update(chunk)
-        except TransferError:
-            raise
-        except Exception:
-            raise TransferError("integrity_check", "download_incomplete", "unknown") from None
-        finally:
-            response.close()
-        if total != expected_size:
-            raise TransferError("integrity_check", "content_size_mismatch")
-        return digest.hexdigest()
+        return response
     raise TransferError("integrity_check", "too_many_redirects")
+
+
+def stream_hash(raw_url: str, expected_size: int, deadline: float, algorithm: str) -> str:
+    if algorithm not in ("sha256", "sha1"):
+        raise TransferError("integrity_check", "hash_algorithm_invalid")
+    response = open_file_response(raw_url, deadline)
+    digest = hashlib.new(algorithm)
+    total = 0
+    try:
+        while True:
+            if time.monotonic() >= deadline:
+                raise TransferError("integrity_check", "operation_deadline", "unknown")
+            chunk = response.read(1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > expected_size:
+                raise TransferError("integrity_check", "content_size_mismatch")
+            digest.update(chunk)
+    except TransferError:
+        raise
+    except Exception:
+        raise TransferError("integrity_check", "download_incomplete", "unknown") from None
+    finally:
+        response.close()
+    if total != expected_size:
+        raise TransferError("integrity_check", "content_size_mismatch")
+    return digest.hexdigest()
+
+
+def stream_sha256(raw_url: str, expected_size: int, deadline: float) -> str:
+    return stream_hash(raw_url, expected_size, deadline, "sha256")
+
+
+def probe_readable(destination: dict, deadline: float):
+    url = destination.get("raw_url")
+    if not isinstance(url, str) or not url:
+        raise TransferError("source_delete", "target_unreadable_after_delete", "unknown")
+    # For an empty file use a normal GET: a byte range would be unsatisfiable.
+    size = destination["size"]
+    response = open_file_response(url, deadline, probe=size > 0)
+    try:
+        if response.status == 206 and response.headers.get("Content-Range") != f"bytes 0-0/{size}":
+            raise TransferError("source_delete", "target_changed_after_delete", "unknown")
+        if bool(response.read(1)) != (size > 0):
+            raise TransferError("source_delete", "target_unreadable_after_delete", "unknown")
+    except TransferError:
+        raise
+    except Exception:
+        raise TransferError("source_delete", "target_unreadable_after_delete", "unknown") from None
+    finally:
+        response.close()
 
 
 def integrity(api: OpenListAPI, source_path: str, destination_path: str,
@@ -374,28 +458,43 @@ def integrity(api: OpenListAPI, source_path: str, destination_path: str,
     return {"algorithm": "sha256", "digest": source_sha, "size": source["size"]}
 
 
-def verify_target_after_source_removal(destination: dict, evidence: dict,
+def file_identity(meta: dict) -> tuple | None:
+    # FsGet/refresh listing exposes modified and created, but no object ID.
+    # A missing or zero modification time cannot establish unchanged content.
+    modified = meta.get("modified")
+    if not isinstance(modified, str) or not modified or modified.startswith("0001-"):
+        return None
+    return (meta.get("size"), modified, meta.get("created"))
+
+
+def verify_target_after_source_removal(destination: dict, previous: dict, evidence: dict,
                                        deadline: float) -> dict:
     if destination.get("size") != evidence.get("size"):
         raise TransferError("source_delete", "target_changed_after_delete", "unknown")
-    algorithm = evidence.get("algorithm")
-    digest = evidence.get("digest")
-    if algorithm in ("sha256", "sha1") and hash_info(destination).get(algorithm) == digest:
+    algorithm = evidence["algorithm"]
+    digest = evidence["digest"]
+    native = hash_info(destination).get(algorithm)
+    if native is not None and native != digest:
+        raise TransferError("source_delete", "target_changed_after_delete", "unknown")
+    identity = file_identity(destination)
+    if native == digest or (identity is not None and identity == file_identity(previous)):
+        probe_readable(destination, deadline)
         return evidence
-    if algorithm != "sha256":
+    if algorithm not in ("sha256", "sha1"):
         raise TransferError("source_delete", "target_hash_unavailable_after_delete", "unknown")
     raw_url = destination.get("raw_url")
     if not isinstance(raw_url, str) or not raw_url:
         raise TransferError("source_delete", "target_unreadable_after_delete", "unknown")
-    actual = stream_sha256(raw_url, destination["size"], deadline)
-    if actual != digest:
+    if stream_hash(raw_url, destination["size"], deadline, algorithm) != digest:
         raise TransferError("source_delete", "target_changed_after_delete", "unknown")
     return evidence
 
 
 def task_info(api: OpenListAPI, kind: str, task_id: str) -> dict:
     data = api.call("/api/task/" + kind + "/info", method="POST", query={"tid": task_id})
-    if type(data) is not dict or data.get("id") != task_id or not isinstance(data.get("state"), str):
+    # Pinned OpenList v4.2.6 serializes tache v0.2.2 State as an integer.
+    if (type(data) is not dict or data.get("id") != task_id
+            or type(data.get("state")) is not int or not 0 <= data["state"] <= 9):
         raise TransferError("task_poll", "task_info_invalid", "unknown")
     return data
 
@@ -404,15 +503,20 @@ def wait_task(api: OpenListAPI, kind: str, task_id: str, deadline: float) -> dic
     while time.monotonic() < deadline:
         try:
             info = task_info(api, kind, task_id)
-        except TransferError:
+        except TransferError as failure:
+            if failure.reason == "task_info_invalid":
+                raise
             # Polling is read-only; a transient failure never resubmits work.
             time.sleep(min(POLL_INTERVAL, max(0, deadline - time.monotonic())))
             continue
-        state = info["state"].lower()
-        if state == "succeeded":
+        state = info["state"]
+        if state == 2:  # StateSucceeded
             return info
-        if state in ("failed", "canceled", "cancelled", "errored"):
-            raise TransferError("task_poll", "native_task_" + state)
+        if state in (4, 7):  # StateCanceled, StateFailed
+            reason = "native_task_canceled" if state == 4 else "native_task_failed"
+            raise TransferError("task_poll", reason)
+        # Pending, Running, Canceling, Errored, Failing and retry hooks
+        # are not terminal; wait for the actual final state.
         time.sleep(min(POLL_INTERVAL, max(0, deadline - time.monotonic())))
     raise TransferError("task_poll", "operation_deadline", "unknown")
 
@@ -443,17 +547,20 @@ def run_transfer(api: OpenListAPI, values: dict, receipt: Receipt):
     deadline = time.monotonic() + OPERATION_BUDGET
     source_dir = task_directory(values["source_base"], values["attempt_id"])
     receipt.update(stage="storage_validation", source_directory=source_dir,
-                   destination_directory=values["destination_dir"])
+                   destination_directory=values["destination_dir"],
+                   source_delete_requested=values["delete_source"])
     check_mounts(api, values["source_base"], values["destination_dir"])
     if api.find_name(values["source_base"], pathlib.PurePosixPath(source_dir).name) is not None:
         raise TransferError("source_preflight", "task_directory_already_exists")
     available = api.call("/api/public/offline_download_tools", query={"path": values["source_base"]})
     if not isinstance(available, list) or "PikPak" not in available:
         raise TransferError("download_preflight", "pikpak_tool_unavailable")
-    receipt.update(stage="source_directory_create")
+    receipt.update(stage="source_directory_create", status="unknown",
+                   source_directory_create_submitted=True)
     api.call("/api/fs/mkdir", method="POST", payload={"path": source_dir})
 
-    receipt.update(stage="download_submit", status="unknown")
+    receipt.update(stage="download_submit", status="unknown", source_directory_created=True,
+                   download_submitted=True)
     try:
         data = api.call("/api/fs/add_offline_download", method="POST", payload={
             "path": source_dir, "urls": [values["url"]], "tool": "PikPak",
@@ -465,23 +572,28 @@ def run_transfer(api: OpenListAPI, values: dict, receipt: Receipt):
     if not isinstance(tasks, list) or len(tasks) != 1 or type(tasks[0]) is not dict:
         raise TransferError("download_submit", "task_identity_unavailable", "unknown")
     download_id = tasks[0].get("id")
-    if not isinstance(download_id, str) or not download_id or len(download_id) > 256:
+    if not isinstance(download_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", download_id):
         raise TransferError("download_submit", "task_identity_unavailable", "unknown")
     receipt.update(download_task_id=download_id, stage="download_wait", status="running")
     wait_task(api, "offline_download", download_id, deadline)
+    receipt.update(stage="source_inspection", download_completed=True)
     item = wait_source_file(api, source_dir, deadline)
     name = item["name"]
     source_file = child_path(source_dir, name)
     source_meta = api.get_file(source_file)
     dest_file = values["destination_dir"] + "/" + name
     receipt.update(stage="source_ready", source_file=source_file,
-                   destination_file=dest_file, source_size=source_meta["size"])
+                   destination_file=dest_file, source_size=source_meta["size"],
+                   source_file_observed=True)
 
+    evidence = None
+    destination_meta = None
+    receipt.update(stage="destination_preflight")
     existing = api.find_name(values["destination_dir"], name)
     if existing is not None and existing.get("is_dir") is not False:
         raise TransferError("destination_preflight", "destination_name_is_directory")
     if existing is None:
-        receipt.update(stage="copy_submit", status="unknown")
+        receipt.update(stage="copy_submit", status="unknown", copy_submitted=True)
         try:
             copy_data = api.call("/api/fs/copy", method="POST", payload={
                 "src_dir": source_dir, "dst_dir": values["destination_dir"],
@@ -493,7 +605,8 @@ def run_transfer(api: OpenListAPI, values: dict, receipt: Receipt):
                 existing_meta = api.get_file(dest_file)
             except TransferError:
                 raise TransferError("copy_submit", "copy_submission_unconfirmed", "unknown") from failure
-            evidence = integrity(api, source_file, dest_file, source_meta, existing_meta, deadline)
+            destination_meta = existing_meta
+            evidence = integrity(api, source_file, dest_file, source_meta, destination_meta, deadline)
             copy_data = {"tasks": []}
             receipt.update(copy_reconciled=True, integrity=evidence)
         tasks = copy_data.get("tasks") if type(copy_data) is dict else None
@@ -503,50 +616,48 @@ def run_transfer(api: OpenListAPI, values: dict, receipt: Receipt):
             raise TransferError("copy_submit", "copy_task_identity_invalid", "unknown")
         if tasks:
             copy_id = tasks[0].get("id") if type(tasks[0]) is dict else None
-            if not isinstance(copy_id, str) or not copy_id or len(copy_id) > 256:
+            if not isinstance(copy_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", copy_id):
                 raise TransferError("copy_submit", "copy_task_identity_unavailable", "unknown")
             receipt.update(copy_task_id=copy_id, stage="copy_wait", status="running")
             wait_task(api, "copy", copy_id, deadline)
+            receipt.update(stage="copy_verify", copy_completed=True)
         else:
             receipt.update(stage="copy_verify", status="running")
     else:
-        existing_meta = api.get_file(dest_file)
-        evidence = integrity(api, source_file, dest_file, source_meta, existing_meta, deadline)
+        destination_meta = api.get_file(dest_file)
+        evidence = integrity(api, source_file, dest_file, source_meta, destination_meta, deadline)
         receipt.update(copy_skipped_identical=True, integrity=evidence)
 
-    destination_meta = wait_for_target(api, dest_file, deadline)
-    evidence = integrity(api, source_file, dest_file, source_meta, destination_meta, deadline)
+    if evidence is None:
+        destination_meta = wait_for_target(api, dest_file, deadline)
+        evidence = integrity(api, source_file, dest_file, source_meta, destination_meta, deadline)
     receipt.update(stage="target_verified", status="running", integrity=evidence,
-                   destination_size=destination_meta["size"])
+                   target_verified=True, destination_size=destination_meta["size"])
 
     if values["delete_source"]:
-        receipt.update(stage="source_delete", status="unknown")
+        receipt.update(stage="source_delete", status="unknown", source_delete_submitted=True)
+        remove_unconfirmed = False
         try:
             api.call("/api/fs/remove", method="POST", payload={
                 "dir": source_dir, "names": [name],
             })
-        except TransferError as failure:
-            # Reconcile the exact task-owned file and already verified destination.
-            try:
-                left = api.find_name(source_dir, name)
-                confirmed_target = api.get_file(dest_file)
-                confirmed = verify_target_after_source_removal(confirmed_target, evidence, deadline)
-            except TransferError:
-                raise TransferError("source_delete", "delete_effect_unconfirmed", "unknown") from failure
-            if left is not None:
-                raise TransferError("source_delete", "source_delete_not_confirmed") from failure
-            evidence = confirmed
-            receipt.update(source_deleted=True, delete_reconciled=True, integrity=evidence)
-        else:
-            try:
-                left = api.find_name(source_dir, name)
-                confirmed_target = api.get_file(dest_file)
-                evidence = verify_target_after_source_removal(confirmed_target, evidence, deadline)
-            except TransferError as failure:
-                raise TransferError("source_delete", "delete_effect_unconfirmed", "unknown") from failure
+        except TransferError:
+            # A transport failure may follow an accepted remove. Never replay.
+            remove_unconfirmed = True
+        try:
+            left = api.find_name(source_dir, name)
+            receipt.update(source_deleted=left is None)
             if left is not None:
                 raise TransferError("source_delete", "source_still_present", "unknown")
-            receipt.update(source_deleted=True, integrity=evidence)
+            if api.find_name(values["destination_dir"], name) is None:
+                raise TransferError("source_delete", "target_not_observed", "unknown")
+            confirmed_target = api.get_file(dest_file)
+            evidence = verify_target_after_source_removal(
+                confirmed_target, destination_meta, evidence, deadline)
+        except TransferError as failure:
+            raise TransferError("source_delete", "delete_effect_unconfirmed", "unknown") from failure
+        receipt.update(target_readable_after_delete=True, delete_reconciled=remove_unconfirmed,
+                       integrity=evidence)
     else:
         receipt.update(source_deleted=False)
 
@@ -563,26 +674,33 @@ def main() -> int:
     except Exception:
         print("OpenList transfer receipt unavailable", file=sys.stderr)
         return 2
-    stage = "input_validation"
     try:
         values = validate_inputs(os.environ)
+        receipt.update(stage="runtime_auth")
         token = read_private_token(TOKEN_FILE)
         api = OpenListAPI(token)
         run_transfer(api, values, receipt)
         print("OpenList transfer completed; signed result receipt is ready")
         return 0
     except TransferError as failure:
-        stage = failure.stage
+        stage = receipt.value["stage"]
+        status = failure.status
+        if failure.stage in ("openlist_api", "task_poll", "file_inspection"):
+            # Preserve the business phase when a shared helper fails.
+            if receipt.value["status"] == "unknown":
+                status = "unknown"
+        else:
+            stage = failure.stage
         try:
-            receipt.update(stage=failure.stage, status=failure.status, reason=failure.reason,
+            receipt.update(stage=stage, status=status, reason=failure.reason,
                            failed_at=int(time.time()))
         except Exception:
             pass
-        print("OpenList transfer stopped at " + failure.stage + ": " + failure.reason, file=sys.stderr)
+        print("OpenList transfer stopped at " + stage + ": " + failure.reason, file=sys.stderr)
         return 1
     except Exception:
         try:
-            receipt.update(stage=stage, status="unknown", reason="unexpected_local_error",
+            receipt.update(status="unknown", reason="unexpected_local_error",
                            failed_at=int(time.time()))
         except Exception:
             pass

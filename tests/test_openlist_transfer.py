@@ -1,6 +1,7 @@
 """Deterministic OpenList Task behavior; all network and storage are synthetic."""
 import importlib.util
 import hashlib
+import contextlib
 import io
 import json
 import os
@@ -27,11 +28,12 @@ SHA256 = hashlib.sha256(CONTENT).hexdigest()
 
 class FakeAPI:
     def __init__(self, source_hash=SHA256, destination_hash=SHA256,
-                 submission_error=None, target_exists=False,
+                 submission_error=None, copy_submission_error=None, target_exists=False,
                  destination_mount="/Koofr", destination_driver="WebDav"):
         self.source_hash = source_hash
         self.destination_hash = destination_hash
         self.submission_error = submission_error
+        self.copy_submission_error = copy_submission_error
         self.target_exists = target_exists
         self.destination_mount = destination_mount
         self.destination_driver = destination_driver
@@ -73,9 +75,13 @@ class FakeAPI:
     def get_file(self, path):
         self.calls.append(("get", path))
         if path == SOURCE_FILE and self.source_present:
-            return {"is_dir": False, "size": len(CONTENT), "hash_info": {"sha256": self.source_hash}}
+            return {"is_dir": False, "size": len(CONTENT), "hash_info": {"sha256": self.source_hash},
+                    "raw_url": "https://files.example.test/source",
+                    "modified": "2026-12-11T00:00:00Z", "created": "2026-12-10T00:00:00Z"}
         if path == DEST_FILE and self.target_exists:
-            return {"is_dir": False, "size": len(CONTENT), "hash_info": {"sha256": self.destination_hash}}
+            return {"is_dir": False, "size": len(CONTENT), "hash_info": {"sha256": self.destination_hash},
+                    "raw_url": "https://files.example.test/target",
+                    "modified": "2026-12-11T00:00:00Z", "created": "2026-12-10T00:00:00Z"}
         raise transfer.TransferError("file_inspection", "not_found")
 
     def call(self, route, method="GET", payload=None, query=None):
@@ -90,13 +96,15 @@ class FakeAPI:
                 raise self.submission_error
             return {"tasks": [{"id": "download-task-1"}]}
         if route == "/api/task/offline_download/info":
-            return {"id": query["tid"], "state": "succeeded"}
+            return {"id": query["tid"], "state": 2}
         if route == "/api/fs/copy":
             self.copy_calls += 1
             self.target_exists = True
+            if self.copy_submission_error:
+                raise self.copy_submission_error
             return {"tasks": [{"id": "copy-task-1"}]}
         if route == "/api/task/copy/info":
-            return {"id": query["tid"], "state": "succeeded"}
+            return {"id": query["tid"], "state": 2}
         if route == "/api/fs/remove":
             self.remove_calls += 1
             self.source_present = False
@@ -126,6 +134,23 @@ class OpenListTransferTests(unittest.TestCase):
 
     def run_fake(self, api, delete=False):
         transfer.run_transfer(api, self.values(delete), self.receipt())
+
+    def test_native_empty_listing_and_json_refresh(self):
+        api = transfer.OpenListAPI("synthetic")
+        with mock.patch.object(api, "call", return_value={"total": 0, "content": None}) as call:
+            self.assertEqual(api.list_dir("/empty"), [])
+            self.assertIsNone(api.find_name("/empty", "file.txt"))
+            call.assert_called_with("/api/fs/list", method="POST", payload={
+                "path": "/empty", "refresh": True, "page": 1, "per_page": 100,
+            })
+
+    def test_incomplete_listings_never_imply_absence(self):
+        api = transfer.OpenListAPI("synthetic")
+        for listing in ({"total": 1, "content": None}, {"total": 0},
+                        {"total": 2, "content": [{"name": "other"}]}):
+            with self.subTest(listing=listing), mock.patch.object(api, "call", return_value=listing):
+                with self.assertRaisesRegex(transfer.TransferError, "listing_invalid"):
+                    api.find_name("/target", "file.txt")
 
     def test_inputs_reject_non_https_and_path_traversal(self):
         env = {
@@ -160,7 +185,11 @@ class OpenListTransferTests(unittest.TestCase):
 
     def test_delete_only_after_copy_task_and_matching_hash(self):
         api = FakeAPI()
-        self.run_fake(api, delete=True)
+        class RangeReply(io.BytesIO):
+            status = 206
+            headers = {"Content-Range": f"bytes 0-0/{len(CONTENT)}"}
+        with mock.patch.object(transfer.FILE_OPENER, "open", return_value=RangeReply(CONTENT[:1])):
+            self.run_fake(api, delete=True)
         routes = [call[0] for call in api.calls if isinstance(call[0], str) and call[0].startswith("/api/")]
         self.assertEqual(api.download_calls, 1)
         self.assertEqual(api.copy_calls, 1)
@@ -171,6 +200,16 @@ class OpenListTransferTests(unittest.TestCase):
         self.assertEqual(result["integrity"]["digest"], SHA256)
         self.assertTrue(result["source_deleted"])
         self.assertNotIn("private", json.dumps(result))
+
+    def test_copy_submission_error_reuses_reconciled_integrity_evidence(self):
+        api = FakeAPI(copy_submission_error=transfer.TransferError("openlist_api", "request_unavailable"))
+        self.run_fake(api, delete=False)
+        destination_reads = [call for call in api.calls if call == ("get", DEST_FILE)]
+        self.assertEqual(len(destination_reads), 1)
+        result = json.loads((Path(self.temp.name) / transfer.RESULT_FILE_NAME).read_text())
+        self.assertTrue(result["copy_reconciled"])
+        self.assertTrue(result["target_verified"])
+        self.assertEqual(result["status"], "succeeded")
 
     def test_default_preserves_source_and_never_calls_remove(self):
         api = FakeAPI()
@@ -190,6 +229,109 @@ class OpenListTransferTests(unittest.TestCase):
         self.run_fake(api, delete=False)
         self.assertEqual(api.copy_calls, 0)
         self.assertEqual(api.remove_calls, 0)
+        destination_reads = [call for call in api.calls if call == ("get", DEST_FILE)]
+        self.assertEqual(len(destination_reads), 1)
+
+    def test_native_numeric_task_states_are_polled_until_succeeded(self):
+        class SequenceAPI:
+            def __init__(self, states):
+                self.states = iter(states)
+                self.calls = 0
+            def call(self, route, method="GET", payload=None, query=None):
+                self.calls += 1
+                return {"id": query["tid"], "state": next(self.states)}
+        api = SequenceAPI([0, 1, 3, 5, 6, 8, 9, 2])
+        with mock.patch.object(transfer.time, "sleep"):
+            result = transfer.wait_task(api, "copy", "task-1", time_monotonic() + 30)
+        self.assertEqual(result["state"], 2)
+        self.assertEqual(api.calls, 8)
+
+    def test_string_boolean_and_out_of_range_task_states_are_rejected(self):
+        class StateAPI:
+            def __init__(self, state):
+                self.state = state
+            def call(self, route, method="GET", payload=None, query=None):
+                return {"id": query["tid"], "state": self.state}
+        for state in ("succeeded", True, 10):
+            with self.subTest(state=state):
+                with self.assertRaisesRegex(transfer.TransferError, "task_info_invalid"):
+                    transfer.task_info(StateAPI(state), "copy", "task-1")
+        with mock.patch.object(transfer.time, "monotonic", return_value=100):
+            with mock.patch.object(transfer.time, "sleep", side_effect=AssertionError("invalid state was retried")):
+                with self.assertRaisesRegex(transfer.TransferError, "task_info_invalid"):
+                    transfer.wait_task(StateAPI("succeeded"), "copy", "task-1", 200)
+
+    def test_native_canceled_and_failed_states_are_terminal(self):
+        class StateAPI:
+            def __init__(self, state):
+                self.state = state
+            def call(self, route, method="GET", payload=None, query=None):
+                return {"id": query["tid"], "state": self.state}
+        for state, reason in ((4, "native_task_canceled"), (7, "native_task_failed")):
+            with self.subTest(state=state):
+                with self.assertRaisesRegex(transfer.TransferError, reason):
+                    transfer.wait_task(StateAPI(state), "copy", "task-1", time_monotonic() + 30)
+
+    def test_target_identity_reuses_integrity_and_probes_only_one_byte(self):
+        previous = {"size": len(CONTENT), "modified": "2026-12-11T00:00:00Z",
+                    "created": "2026-12-10T00:00:00Z"}
+        destination = dict(previous, raw_url="https://files.example.test/target")
+        evidence = {"algorithm": "sha256", "digest": SHA256, "size": len(CONTENT)}
+        class RangeReply(io.BytesIO):
+            status = 206
+            headers = {"Content-Range": f"bytes 0-0/{len(CONTENT)}"}
+        with mock.patch.object(transfer.FILE_OPENER, "open", return_value=RangeReply(CONTENT[:1])) as opening:
+            with mock.patch.object(transfer, "stream_sha256") as full_read:
+                result = transfer.verify_target_after_source_removal(
+                    destination, previous, evidence, time_monotonic() + 30)
+        self.assertEqual(result, evidence)
+        full_read.assert_not_called()
+        self.assertEqual(opening.call_args.args[0].get_header("Range"), "bytes=0-0")
+
+    def test_changed_target_identity_triggers_full_integrity_recheck(self):
+        previous = {"size": len(CONTENT), "modified": "2026-12-10T00:00:00Z"}
+        destination = {"size": len(CONTENT), "modified": "2026-12-11T00:00:00Z",
+                       "raw_url": "https://files.example.test/target"}
+        evidence = {"algorithm": "sha256", "digest": SHA256, "size": len(CONTENT)}
+        with mock.patch.object(transfer, "stream_hash", return_value=SHA256) as full_read:
+            transfer.verify_target_after_source_removal(
+                destination, previous, evidence, time_monotonic() + 30)
+        full_read.assert_called_once()
+        self.assertEqual(full_read.call_args.args[3], "sha256")
+
+    def test_changed_sha1_target_identity_rechecks_with_sha1(self):
+        previous = {"size": len(CONTENT), "modified": "2026-12-10T00:00:00Z"}
+        destination = {"size": len(CONTENT), "modified": "2026-12-11T00:00:00Z",
+                       "raw_url": "https://files.example.test/target"}
+        digest = hashlib.sha1(CONTENT).hexdigest()
+        evidence = {"algorithm": "sha1", "digest": digest, "size": len(CONTENT)}
+        with mock.patch.object(transfer, "stream_hash", return_value=digest) as full_read:
+            transfer.verify_target_after_source_removal(
+                destination, previous, evidence, time_monotonic() + 30)
+        full_read.assert_called_once()
+        self.assertEqual(full_read.call_args.args[3], "sha1")
+
+    def test_checkpoint_keeps_source_when_delete_was_not_requested(self):
+        receipt = self.receipt()
+        receipt.update(stage="target_verified", status="running", source_delete_requested=False)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            receipt._checkpoint()
+        self.assertIn('"resume_condition":"keep_source_and_finish_without_delete"', output.getvalue())
+
+    def test_checkpoint_logs_resume_condition_without_private_values(self):
+        receipt = self.receipt()
+        receipt.update(stage="copy_wait", status="unknown", copy_task_id="copy-task-1",
+                       source_file="/PikPak/private/file.txt",
+                       url="https://example.test/file?token=private")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            receipt._checkpoint()
+        line = output.getvalue()
+        self.assertIn('"copy_task_id":"copy-task-1"', line)
+        self.assertIn('"resume_condition":"poll_existing_copy_task_only"', line)
+        self.assertNotIn("private/file.txt", line)
+        self.assertNotIn("token=private", line)
 
     def test_ambiguous_download_submission_is_not_replayed(self):
         api = FakeAPI(submission_error=transfer.TransferError("openlist_api", "request_unavailable"))

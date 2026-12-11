@@ -104,7 +104,5 @@ jobs:
         if: always()
         shell: bash
         run: |
-          docker rm --force session-openlist >/dev/null 2>&1 || true
-          rm -f "$RUNNER_TEMP/openlist-data/config.json" "$RUNNER_TEMP/openlist-data/task-token"
-          rm -rf "$RUNNER_TEMP/openlist-data"
+          bash .github/scripts/stop-openlist.sh
           rm -f "$RUNNER_TEMP/openlist-transfer-result.json" "$RUNNER_TEMP/openlist-transfer-result.json.tmp"

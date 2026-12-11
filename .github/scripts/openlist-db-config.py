@@ -40,7 +40,7 @@ def parse_postgres_uri(raw: str) -> dict:
 
 def main() -> int:
     try:
-        if len(sys.argv) != 2:
+        if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != "--task-runtime"):
             raise ValueError("invalid arguments")
         temp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
         output = Path(sys.argv[1])
@@ -55,6 +55,14 @@ def main() -> int:
             "temp_dir": "/opt/openlist/data/temp", "bleve_dir": "/tmp/openlist-bleve",
             "log": {"enable": False}
         }
+        if len(sys.argv) == 3:
+            # The pinned OpenList reads JSON over its defaults; force=true
+            # deliberately prevents environment overrides.
+            config["tasks"] = {
+                "download": {"max_retry": 0, "task_persistant": False},
+                "copy": {"max_retry": 0, "task_persistant": False},
+                "allow_retry_canceled": False,
+            }
         fd = os.open(str(output), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
