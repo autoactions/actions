@@ -142,7 +142,7 @@ def _replace_image_references(markdown, replacements):
     return IMAGE.sub(replace, markdown)
 
 
-def _download_images(page, host, obj_token, image_items, board_items, sink, *, deadline=None):
+def _download_images(page, host, obj_token, image_items, sink, *, deadline=None):
     headers = {"Referer": f"https://{host}/", "Origin": f"https://{host}"}
 
     markdown_replacements = {}
@@ -170,22 +170,7 @@ def _download_images(page, host, obj_token, image_items, board_items, sink, *, d
         elif original:
             markdown_replacements[original] = relative
 
-    board_replacements = {}
-    saved_boards = {}
-    for item in board_items:
-        token = str(item.get("token") or "")
-        if not token:
-            raise FeishuExportError("ASSET_UNVERIFIED")
-        if token in saved_boards:
-            board_replacements[f"<!--web-capture-board:{token}-->"] = (
-                f"![画板](<{saved_boards[token]}>)")
-            continue
-        candidates = media_download_urls(host, token, obj_token, is_image=True)
-        data, mime = _download(page, candidates, headers, deadline=deadline)
-        relative = sink.save_image(data, mime, token="board:" + token)
-        saved_boards[token] = relative
-        board_replacements[f"<!--web-capture-board:{token}-->"] = f"![画板](<{relative}>)"
-    return markdown_replacements, board_replacements
+    return markdown_replacements
 
 
 def export_document(page, source_url, output_dir, *, zip_path=None, deadline=None):
@@ -232,13 +217,10 @@ def export_document(page, source_url, output_dir, *, zip_path=None, deadline=Non
 
     sink = AssetSink(output_dir)
     try:
-        image_replacements, board_replacements = _download_images(
-            page, host, obj_token, rendered.get("images") or [],
-            rendered.get("boards") or [], sink, deadline=deadline)
+        image_replacements = _download_images(
+            page, host, obj_token, rendered.get("images") or [], sink, deadline=deadline)
         markdown = rendered["markdown"]
         markdown = _replace_image_references(markdown, image_replacements)
-        for source, target in board_replacements.items():
-            markdown = markdown.replace(source, target)
         diagram_result = apply_diagram_svgs(
             markdown, rendered.get("diagrams") or [], sink=sink)
         if (len(diagram_result.get("images") or []) != len({
@@ -298,12 +280,12 @@ def _canonical_metadata_url(source_url):
 
 
 def export_signed_payload(payload, source_url, output_dir, *, image_assets=None,
-                          board_assets=None, palette=None, zip_path=None):
+                          palette=None, zip_path=None):
     """Package a signed FS-doc payload already fetched by the private Skill.
 
     This boundary is intentionally data-only: it performs no login, token
-    extraction, HTTP request, or browser-profile access. ``image_assets`` and
-    ``board_assets`` map referenced block tokens to ``(bytes, mime_type)``.
+    extraction, HTTP request, or browser-profile access. ``image_assets`` maps referenced block tokens to
+    ``(bytes, mime_type)``.
     Only referenced assets are copied into the compact Markdown archive.
     """
     metadata_url = _canonical_metadata_url(source_url)
@@ -328,7 +310,6 @@ def export_signed_payload(payload, source_url, output_dir, *, image_assets=None,
     try:
         sink = AssetSink(output_dir)
         image_assets = image_assets or {}
-        board_assets = board_assets or {}
         image_replacements = {}
         saved_tokens = {}
         for item in rendered.get("images") or []:
@@ -342,22 +323,6 @@ def export_signed_payload(payload, source_url, output_dir, *, image_assets=None,
                 saved_tokens[token] = sink.save_image(asset[0], asset[1], token=token)
             image_replacements[f"feishu-asset://{token}"] = saved_tokens[token]
         markdown = _replace_image_references(markdown, image_replacements)
-
-        board_replacements = {}
-        saved_boards = {}
-        for item in rendered.get("boards") or []:
-            token = str(item.get("token") or "")
-            if not token:
-                raise FeishuExportError("ASSET_UNVERIFIED")
-            if token not in saved_boards:
-                asset = board_assets.get(token)
-                if not isinstance(asset, (tuple, list)) or len(asset) != 2:
-                    raise FeishuExportError("ASSET_DOWNLOAD_FAILED")
-                saved_boards[token] = sink.save_image(asset[0], asset[1], token="board:" + token)
-            board_replacements[f"<!--web-capture-board:{token}-->"] = (
-                f"![画板](<{saved_boards[token]}>)")
-        for source, target in board_replacements.items():
-            markdown = markdown.replace(source, target)
 
         diagram_result = apply_diagram_svgs(
             markdown, rendered.get("diagrams") or [], sink=sink)

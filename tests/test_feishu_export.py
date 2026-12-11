@@ -166,8 +166,8 @@ class FeishuExportTests(unittest.TestCase):
             self.assertIn(images[0], z.read("document.md").decode())
             self.assertNotIn("?", json.loads(z.read("structure/meta.json"))["sourceUrl"])
 
-    def test_unknown_blocks_and_missing_board_fail(self):
-        for kind, code in [("unknown", "DOCUMENT_UNSUPPORTED"), ("board", "ASSET_UNVERIFIED")]:
+    def test_unknown_blocks_fail(self):
+        for kind, code in [("unknown", "DOCUMENT_UNSUPPORTED")]:
             data = _data()
             data["data"]["block_map"]["root"]["children"].append("bad")
             data["data"]["block_map"]["bad"] = {"data":{"type":kind},"parent_id":"root"}
@@ -176,6 +176,22 @@ class FeishuExportTests(unittest.TestCase):
                     exporter.export_document(FakePage(data),
                         "https://tenant.feishu.cn/docx/abcdefgh1234", self.root/kind)
             self.assertFalse((self.root/kind/"archive.zip").exists())
+
+    def test_native_board_is_ignored_without_asset_request(self):
+        data = _data()
+        for bid, attrs in [("board1", {"token": "unused-board"}), ("board2", {})]:
+            data["data"]["block_map"]["root"]["children"].append(bid)
+            data["data"]["block_map"][bid] = {
+                "data": {"type": "board", "board": attrs}, "parent_id": "root"}
+        with patch.object(exporter, "extract_page_palette", return_value={}), \
+                patch.object(exporter, "_download") as download:
+            result = exporter.export_document(FakePage(data),
+                "https://tenant.feishu.cn/docx/abcdefgh1234", self.root/"ignored-board")
+        download.assert_not_called()
+        self.assertEqual([], result["unsupported_blocks"])
+        with zipfile.ZipFile(result["package"]["path"]) as archive:
+            self.assertEqual(2, len(archive.namelist()))
+            self.assertNotIn("unused-board", archive.read("document.md").decode())
 
     def test_corrupt_image_rejected(self):
         with self.assertRaisesRegex(ValueError, "ASSET_UNVERIFIED"):
@@ -187,7 +203,7 @@ class FeishuExportTests(unittest.TestCase):
         response.body.return_value = PNG
         page.request.get.return_value = response
         exporter._download_images(page, "tenant.feishu.cn", "obj",
-            [{"token":"i","url":"https://other.feishu.cn/image.png"}], [], exporter.AssetSink(self.root))
+            [{"token":"i","url":"https://other.feishu.cn/image.png"}], exporter.AssetSink(self.root))
         page.context.cookies.assert_not_called()
         self.assertNotIn("Cookie", page.request.get.call_args.kwargs["headers"])
         self.assertEqual(0, page.request.get.call_args.kwargs["max_redirects"])
@@ -311,15 +327,15 @@ class FeishuExportTests(unittest.TestCase):
             "https://yitang.top/fs-doc/acl12345/doc12345?fromAcl=lesson-founder",
             output,
             image_assets={"image-token": (png, "image/png")},
-            board_assets={"board-token": (png, "image/png")},
             palette=empty_palette(),
         )
         with zipfile.ZipFile(result["package"]["path"]) as archive:
-            self.assertEqual(4, len(archive.namelist()))
+            self.assertEqual(3, len(archive.namelist()))
             self.assertIn("# Chapter", archive.read("document.md").decode())
             body = archive.read("document.md").decode()
             self.assertIn("![lesson image](<images/", body)
-            self.assertIn("![画板](<images/", body)
+            self.assertNotIn("画板", body)
+            self.assertNotIn("board-token", body)
             meta = json.loads(archive.read("structure/meta.json"))
             self.assertEqual("https://yitang.top/fs-doc/acl12345/doc12345", meta["sourceUrl"])
             self.assertEqual("Signed title", meta["title"])

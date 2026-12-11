@@ -21,7 +21,6 @@ def render_block_tree(tree: dict) -> dict:
     ctx = {
         "tree": tree,
         "images": [],
-        "boards": [],
         "diagrams": [],
         "unsupportedBlocks": [],
         "seen": set(),
@@ -32,7 +31,6 @@ def render_block_tree(tree: dict) -> dict:
     return {
         "markdown": f"{body}\n" if body else "",
         "images": ctx["images"],
-        "boards": ctx["boards"],
         "diagrams": ctx["diagrams"],
         "unsupportedBlocks": ctx["unsupportedBlocks"],
     }
@@ -85,7 +83,7 @@ def _render_block(bid, depth, ctx) -> str:
         return ""
     t = block["type"]
     # 非图文块只保留在完整归档中。
-    if t in {"file", "audio", "video", "table", "sheet"}:
+    if t in {"file", "audio", "video", "table", "sheet", "board"}:
         return ""
     if _is_list(t):
         return _render_list_item(block, depth, ctx)
@@ -121,8 +119,6 @@ def _render_block(bid, depth, ctx) -> str:
         return "\n".join(f"> {line}" for line in (kids.splitlines() or [""]))
     if t in ("grid", "grid_column", "view"):
         return _render_children(block, depth, ctx)
-    if t == "board":
-        return _render_board(block, ctx)
     if t == "diagram":
         return _render_diagram(block, ctx)
     ctx["unsupportedBlocks"].append({"id": block["id"], "type": t})
@@ -192,14 +188,6 @@ def _render_image(block, ctx) -> str:
         return markdown_image(name, real_url)
     ctx["unsupportedBlocks"].append({"id": block["id"], "type": "image"})
     return ""
-
-
-def _render_board(block, ctx) -> str:
-    token = str(((block.get("extra") or {}).get("board") or {}).get("token") or "")
-    ctx["boards"].append({"blockId": block["id"], "token": token})
-    if token:
-        return f"<!--web-capture-board:{token}-->"
-    return "*[画板]*"
 
 
 def _render_diagram(block, ctx) -> str:

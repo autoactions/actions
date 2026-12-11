@@ -156,9 +156,6 @@ def _read_extra(block, type_name, data, palette) -> dict:
             "mountToken": data.get("mountToken") or data.get("mount_node_token") or block.get("blockId"),
             "mimeType": str(data.get("mimeType") or data.get("mime_type") or ""),
         }
-    if type_name == "board":
-        token = str(data.get("token") or data.get("whiteboard_id") or data.get("whiteboardId") or "")
-        extra["board"] = {"token": token}
     if type_name == "diagram" or data.get("diagram"):
         extra["diagram"] = extract_diagram_extra(data)
     if type_name == "grid_column" and data.get("width_ratio") is not None:

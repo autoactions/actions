@@ -92,10 +92,6 @@ def _read_extra(entry, type_name: str, palette) -> dict:
         seq = normalize_sequence(data.get("seq") if data.get("seq") is not None else data.get("sequence"))
         if seq is not None:
             extra["sequence"] = seq
-    if type_name == "board" or data.get("board"):
-        src = data.get("board") if isinstance(data.get("board"), dict) else {}
-        token = str(src.get("token") or data.get("token") or src.get("whiteboard_id") or "")
-        extra["board"] = {"token": token}
     if type_name == "diagram" or data.get("diagram"):
         extra["diagram"] = extract_diagram_extra(data)
     if type_name == "grid_column" and data.get("width_ratio") is not None:
