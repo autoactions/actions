@@ -49,8 +49,9 @@ def read_private_token(path: pathlib.Path) -> str:
     st = path.lstat()
     current_uid = getattr(os, "getuid", None)
     owner_matches = current_uid is None or getattr(st, "st_uid", None) == current_uid()
+    private_mode = os.name == "nt" or stat.S_IMODE(st.st_mode) == 0o600
     if not (stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and owner_matches
-            and stat.S_IMODE(st.st_mode) == 0o600 and 1 <= st.st_size <= 4096):
+            and private_mode and 1 <= st.st_size <= 4096):
         raise TransferError("runtime_auth", "token_file_invalid")
     token = path.read_text(encoding="utf-8")
     if not token or any(ord(char) < 33 or ord(char) == 127 for char in token):
@@ -93,8 +94,9 @@ class Receipt:
             st = self.path.lstat()
             current_uid = getattr(os, "getuid", None)
             owner_matches = current_uid is None or getattr(st, "st_uid", None) == current_uid()
+            private_mode = os.name == "nt" or stat.S_IMODE(st.st_mode) == 0o600
             if not (stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and owner_matches
-                    and stat.S_IMODE(st.st_mode) == 0o600):
+                    and private_mode):
                 raise TransferError(self.value.get("stage", "receipt"), "receipt_file_invalid")
             os.replace(temp, self.path)
         finally:

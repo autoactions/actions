@@ -187,8 +187,9 @@ def submit_result():
     st = path.lstat()
     current_uid = getattr(os, "getuid", None)
     owner_matches = current_uid is None or getattr(st, "st_uid", None) == current_uid()
+    private_mode = os.name == "nt" or stat.S_IMODE(st.st_mode) == 0o600
     if not (stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and owner_matches
-            and stat.S_IMODE(st.st_mode) == 0o600 and st.st_size <= 4096):
+            and private_mode and st.st_size <= 4096):
         raise SafeProtocolError("result_file_invalid")
     try:
         result = json.loads(path.read_text(encoding="utf-8"))

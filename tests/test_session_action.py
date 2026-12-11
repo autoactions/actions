@@ -139,7 +139,10 @@ class SessionProtocolTests(unittest.TestCase):
                 "ACTIONS_ID_TOKEN_REQUEST_URL": "https://token.example.test/oidc",
                 "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "request-secret",
             }
-            for mode, content in ((0o644, '{"status":"ok"}'), (0o600, '{"x":"' + "a" * 5000 + '"}')):
+            invalid_cases = [(0o600, '{"x":"' + "a" * 5000 + '"}')]
+            if os.name != "nt":
+                invalid_cases.append((0o644, '{"status":"ok"}'))
+            for mode, content in invalid_cases:
                 result_path.write_text(content, encoding="utf-8")
                 result_path.chmod(mode)
                 with mock.patch.dict(os.environ, env, clear=True), \
