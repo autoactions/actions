@@ -185,7 +185,9 @@ def submit_result():
     if path.parent.resolve() != temp or path.is_symlink():
         raise SafeProtocolError("result_file_invalid")
     st = path.lstat()
-    if not (stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == os.getuid()
+    current_uid = getattr(os, "getuid", None)
+    owner_matches = current_uid is None or getattr(st, "st_uid", None) == current_uid()
+    if not (stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and owner_matches
             and stat.S_IMODE(st.st_mode) == 0o600 and st.st_size <= 4096):
         raise SafeProtocolError("result_file_invalid")
     try:

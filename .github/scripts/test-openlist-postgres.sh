@@ -155,6 +155,7 @@ bash .github/scripts/start-openlist.sh --reset-admin
 test "$(db 'SELECT count(*) FROM public.x_users')" = "$users"
 test "$(count_tables)" = 8
 check_migrated
+command docker rm -f session-openlist >/dev/null
 rm -f "$RUNNER_TEMP/openlist-data/config.json"
 bash .github/scripts/start-openlist.sh --task-runtime >"$tmp/task-startup.log" 2>&1 || { cat "$tmp/task-startup.log"; exit 1; }
 cat "$tmp/task-startup.log"

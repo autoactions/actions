@@ -91,6 +91,25 @@ class SessionProtocolTests(unittest.TestCase):
             self.assertEqual(body["attemptId"], ATTEMPT)
             self.assertEqual(body["result"], {"phase": "completed", "status": "succeeded"})
 
+    def test_signed_result_supports_windows_without_posix_uid_api(self):
+        with tempfile.TemporaryDirectory() as temp:
+            result_path = Path(temp) / "receipt.json"
+            result_path.write_text('{"status":"succeeded"}', encoding="utf-8")
+            result_path.chmod(0o600)
+            env = {
+                **self.settings(),
+                "RUNNER_TEMP": temp,
+                "TASK_RESULT_FILE": str(result_path),
+                "ACTIONS_ID_TOKEN_REQUEST_URL": "https://token.example.test/oidc",
+                "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "request-secret",
+            }
+            response = _MemoryReply({"result": "recorded"})
+            with mock.patch.dict(os.environ, env, clear=True), \
+                 mock.patch.object(session.os, "getuid", None), \
+                 mock.patch.object(session, "github_token", return_value="signed-jwt"), \
+                 mock.patch.object(session.OPENER, "open", return_value=response):
+                session.submit_result()
+
     def test_signed_result_does_not_replay_ambiguous_post(self):
         with tempfile.TemporaryDirectory() as temp:
             result_path = Path(temp) / "receipt.json"
