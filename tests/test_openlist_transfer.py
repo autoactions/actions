@@ -401,6 +401,154 @@ class OpenListTransferTests(unittest.TestCase):
         self.assertEqual(api.copy_calls, 0)
         self.assertEqual(api.remove_calls, 0)
 
+
+    def test_existing_different_target_never_overwritten_or_removed(self):
+        api = FakeAPI(target_exists=True, destination_hash="0" * 64)
+        with self.assertRaisesRegex(transfer.TransferError, "content_hash_mismatch"):
+            self.run_fake(api, delete=True)
+        self.assertEqual((api.download_calls, api.copy_calls, api.remove_calls), (1, 0, 0))
+        self.assertTrue(api.source_present)
+        self.assertTrue(api.target_exists)
+
+    def test_existing_target_read_error_never_allows_copy_or_delete(self):
+        api = FakeAPI(target_exists=True)
+        original_get = api.get_file
+
+        def read(path):
+            if path == DEST_FILE:
+                raise transfer.TransferError("file_inspection", "request_unavailable")
+            return original_get(path)
+
+        with mock.patch.object(api, "get_file", side_effect=read):
+            with self.assertRaisesRegex(transfer.TransferError, "request_unavailable"):
+                self.run_fake(api, delete=True)
+        self.assertEqual((api.copy_calls, api.remove_calls), (0, 0))
+        self.assertTrue(api.source_present)
+
+    def test_copy_failure_with_partial_target_never_replays_or_deletes(self):
+        api = FakeAPI()
+        original_call = api.call
+        receipt = self.receipt()
+
+        def call(route, method="GET", payload=None, query=None):
+            if route == "/api/task/copy/info":
+                return {"id": query["tid"], "state": 7}
+            return original_call(route, method, payload, query)
+
+        with mock.patch.object(api, "call", side_effect=call):
+            with self.assertRaisesRegex(transfer.TransferError, "native_task_failed"):
+                transfer.run_transfer(api, self.values(delete=True), receipt)
+        self.assertTrue(api.target_exists)
+        self.assertTrue(api.source_present)
+        self.assertEqual((api.download_calls, api.copy_calls, api.remove_calls), (1, 1, 0))
+        self.assertEqual(receipt.value["stage"], "copy_wait")
+        self.assertNotIn("target_verified", receipt.value)
+
+    def test_remove_failure_retains_source_and_never_replays(self):
+        api = FakeAPI()
+        original_call = api.call
+        receipt = self.receipt()
+
+        def call(route, method="GET", payload=None, query=None):
+            if route == "/api/fs/remove":
+                api.remove_calls += 1
+                raise transfer.TransferError("openlist_api", "request_unavailable")
+            return original_call(route, method, payload, query)
+
+        with mock.patch.object(api, "call", side_effect=call):
+            with self.assertRaisesRegex(transfer.TransferError, "delete_effect_unconfirmed") as failure:
+                transfer.run_transfer(api, self.values(delete=True), receipt)
+        self.assertEqual(failure.exception.status, "unknown")
+        self.assertEqual(api.remove_calls, 1)
+        self.assertTrue(api.source_present)
+        self.assertTrue(receipt.value["target_verified"])
+        self.assertFalse(receipt.value["source_deleted"])
+
+    def test_download_timeout_and_interruption_preserve_checkpoint_without_replay(self):
+        for interrupted in (False, True):
+            with self.subTest(interrupted=interrupted):
+                api = FakeAPI()
+                original_call = api.call
+                receipt = self.receipt()
+
+                def call(route, method="GET", payload=None, query=None):
+                    if route == "/api/task/offline_download/info":
+                        if interrupted:
+                            raise KeyboardInterrupt
+                        return {"id": query["tid"], "state": 1}
+                    return original_call(route, method, payload, query)
+
+                # First clock read creates the operation deadline; the
+                # native task is still Running when polling time runs out.
+                clock = iter((0, 0, transfer.OPERATION_BUDGET + 1))
+                with mock.patch.object(api, "call", side_effect=call):
+                    with mock.patch.object(transfer.time, "monotonic", side_effect=lambda: next(clock, transfer.OPERATION_BUDGET + 1)):
+                        with mock.patch.object(transfer.time, "sleep"):
+                            with self.assertRaises(KeyboardInterrupt if interrupted else transfer.TransferError) as failure:
+                                transfer.run_transfer(api, self.values(delete=True), receipt)
+                if not interrupted:
+                    self.assertEqual(failure.exception.reason, "operation_deadline")
+                    self.assertEqual(failure.exception.status, "unknown")
+                self.assertEqual((api.download_calls, api.copy_calls, api.remove_calls), (1, 0, 0))
+                saved = json.loads((Path(self.temp.name) / transfer.RESULT_FILE_NAME).read_text())
+                self.assertEqual(saved["stage"], "download_wait")
+                self.assertEqual(saved["download_task_id"], "download-task-1")
+                self.assertNotIn("download_completed", saved)
+                # A new instance cannot safely reuse the prior local task ID.
+                # An existing attempt directory is not permission to resubmit.
+                # A fresh Runner has no prior local receipt file.
+                (Path(self.temp.name) / transfer.RESULT_FILE_NAME).unlink()
+                with mock.patch.object(api, "find_name", return_value={"is_dir": True}):
+                    with self.assertRaisesRegex(transfer.TransferError, "task_directory_already_exists"):
+                        transfer.run_transfer(api, self.values(delete=True), self.receipt())
+                self.assertEqual((api.download_calls, api.copy_calls, api.remove_calls), (1, 0, 0))
+                (Path(self.temp.name) / transfer.RESULT_FILE_NAME).unlink()
+
+    def test_succeeded_download_without_observed_file_stops_before_copy(self):
+        api = FakeAPI()
+        api.source_present = False
+        receipt = self.receipt()
+        clock = iter((0, 0, 0, transfer.OPERATION_BUDGET + 1))
+        with mock.patch.object(transfer.time, "monotonic", side_effect=lambda: next(clock, transfer.OPERATION_BUDGET + 1)):
+            with mock.patch.object(transfer.time, "sleep"):
+                with self.assertRaisesRegex(transfer.TransferError, "source_file_not_observed") as failure:
+                    transfer.run_transfer(api, self.values(delete=True), receipt)
+        self.assertEqual(failure.exception.status, "unknown")
+        self.assertTrue(receipt.value["download_completed"])
+        self.assertNotIn("source_file_observed", receipt.value)
+        self.assertEqual((api.download_calls, api.copy_calls, api.remove_calls), (1, 0, 0))
+
+    def test_large_stream_reads_in_bounded_chunks(self):
+        chunk = b"x" * (1024 * 1024)
+        count = 64
+
+        class Reply:
+            status = 200
+            remaining = count
+            closed = False
+
+            def read(self, n):
+                if n != len(chunk):
+                    raise AssertionError("unbounded read")
+                if self.remaining == 0:
+                    return b""
+                self.remaining -= 1
+                return chunk
+
+            def close(self):
+                self.closed = True
+
+        expected = hashlib.sha256()
+        for _ in range(count):
+            expected.update(chunk)
+        reply = Reply()
+        with mock.patch.object(transfer.FILE_OPENER, "open", return_value=reply):
+            actual = transfer.stream_sha256("https://files.example.test/object",
+                                            count * len(chunk), time_monotonic() + 30)
+        self.assertEqual(actual, expected.hexdigest())
+        self.assertEqual(reply.remaining, 0)
+        self.assertTrue(reply.closed)
+
     def test_stream_hashing_is_bounded_and_does_not_forward_auth(self):
         class Reply(io.BytesIO):
             status = 200
