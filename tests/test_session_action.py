@@ -549,15 +549,15 @@ class SessionProtocolTests(unittest.TestCase):
                         session.start()
 
 
-    def test_signed_ready_freezes_physical_runner_duration_for_authorized_sessions(self):
+    def test_signed_ready_reports_the_same_fixed_deadline_as_hold(self):
         with tempfile.TemporaryDirectory() as path:
             for workflow in ("ubuntu", "windows", "code-server", "chrome"):
                 env = self.settings()
                 env.update({"RUNNER_TEMP": path, "GITHUB_REPOSITORY": "example/renamed-session-repo",
                             "GITHUB_WORKFLOW": workflow, "DURATION_MINUTES": "7"})
-                with mock.patch.dict(os.environ, env, clear=True):
+                with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(session, "recorded_start", return_value=1000):
                     self.assertEqual(session.signed_status_payload(ATTEMPT, "ready"),
-                                     {"attemptId": ATTEMPT, "durationMinutes": 7})
+                                     {"attemptId": ATTEMPT, "durationMinutes": 7, "deadlineAt": 1420000})
                     self.assertEqual(session.signed_status_payload(ATTEMPT, "claim"),
                                      {"attemptId": ATTEMPT})
                     os.environ["DURATION_MINUTES"] = "301"
@@ -566,9 +566,9 @@ class SessionProtocolTests(unittest.TestCase):
             env = self.settings()
             env.update({"RUNNER_TEMP": path, "GITHUB_REPOSITORY": "another-owner/another-name",
                         "GITHUB_WORKFLOW": "openlist", "DURATION_MINUTES": "8"})
-            with mock.patch.dict(os.environ, env, clear=True):
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(session, "recorded_start", return_value=1000):
                 self.assertEqual(session.signed_status_payload(ATTEMPT, "ready"),
-                                 {"attemptId": ATTEMPT})
+                                 {"attemptId": ATTEMPT, "deadlineAt": 1480000})
 
     def test_signed_ready_attaches_only_the_verified_temporary_web_url(self):
         with tempfile.TemporaryDirectory() as path:

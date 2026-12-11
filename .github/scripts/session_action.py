@@ -116,6 +116,8 @@ def signed_status_payload(attempt, stage):
     # override. The signed physical Ready is the first/only D1 freeze.
     if os.getenv("GITHUB_WORKFLOW") in ("ubuntu", "windows", "code-server", "chrome"):
         payload["durationMinutes"] = session_duration_minutes()
+    if os.getenv("GITHUB_WORKFLOW") in ("ubuntu", "windows", "code-server", "chrome", "openlist"):
+        payload["deadlineAt"] = session_deadline() * 1000
     # The tunnel script is the sole source; never take a caller input or
     # synthesize a public URL. Tailnet-only Sessions have no such file.
     temp = pathlib.Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
@@ -291,10 +293,12 @@ def ready_timestamp():
         return None
 
 
+def session_deadline():
+    return recorded_start() + 60 * session_duration_minutes()
+
+
 def hold():
-    minutes = session_duration_minutes()
-    start_time = recorded_start()
-    end = start_time + 60 * minutes
+    end = session_deadline()
     print("Session bounded hold started; GitHub Job timeout remains authoritative")
     if os.getenv("GITHUB_WORKFLOW") == "ubuntu":
         from session_idle import hold_until, reviewed_runner
