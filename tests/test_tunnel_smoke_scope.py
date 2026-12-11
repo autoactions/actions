@@ -76,6 +76,37 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(self.choose([lifecycle[0], ".github/scripts/session_action.py"]),
                          scope.BOTH)
 
+    def test_artifact_tasks_do_not_trigger_session_tunnel(self):
+        # Replay the actual Feishu-only change, and representative other Tasks.
+        feishu = [
+            ".github/scripts/feishu_export/convert/adapter.py",
+            ".github/scripts/feishu_export/convert/fs_doc_adapter.py",
+            ".github/scripts/feishu_export/convert/markdown.py",
+            ".github/scripts/feishu_export/exporter.py",
+            "tests/test_feishu_export.py",
+        ]
+        tasks = feishu + [
+            ".github/workflows/feishu-export.yml",
+            ".github/scripts/artifact-task-runner.sh",
+            ".github/scripts/artifact_task.py",
+            ".github/scripts/artifact_upload.py",
+            ".github/scripts/media_download.py",
+            ".github/scripts/web_screenshot.py",
+            ".github/scripts/cloud_download.py",
+            ".github/scripts/openlist_api.py",
+            ".github/workflows/cloud-download.yml",
+            "tests/test_cloud_download.py",
+        ]
+        self.assertEqual(self.choose(feishu), ())
+        for path in tasks:
+            with self.subTest(path=path):
+                self.assertEqual(self.choose([path]), ())
+        self.assertEqual(self.choose(tasks + [".github/scripts/start-openlist.sh"]), ("public",))
+        self.assertEqual(self.choose(tasks + [".github/workflows/chrome.yml"]), ("protected",))
+        self.assertEqual(self.choose(tasks + [".github/scripts/session_action.py"]), scope.BOTH)
+        self.assertEqual(self.choose(tasks + [".github/scripts/feishu_export/future.py"]), scope.BOTH)
+        self.assertEqual(self.choose(tasks, receipt(conclusion="failure")), scope.BOTH)
+
     def test_shared_first_contract_and_unknown_paths(self):
         for path in (".github/workflows/ci.yml", ".github/scripts/select-tunnel-smoke.py",
                      ".github/scripts/start-tunnel.sh", ".github/scripts/session_action.py",
