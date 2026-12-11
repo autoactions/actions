@@ -155,4 +155,31 @@ bash .github/scripts/start-openlist.sh --reset-admin
 test "$(db 'SELECT count(*) FROM public.x_users')" = "$users"
 test "$(count_tables)" = 8
 check_migrated
+rm -f "$RUNNER_TEMP/openlist-data/config.json"
+bash .github/scripts/start-openlist.sh --task-runtime >"$tmp/task-startup.log" 2>&1 || { cat "$tmp/task-startup.log"; exit 1; }
+cat "$tmp/task-startup.log"
+test "$(stat -c '%a' "$RUNNER_TEMP/openlist-data/task-token")" = 600
+python3 - "$RUNNER_TEMP/openlist-data/task-token" <<'PY'
+import os,stat,sys
+from pathlib import Path
+p=Path(sys.argv[1]);st=p.stat()
+assert stat.S_ISREG(st.st_mode) and stat.S_IMODE(st.st_mode)==0o600
+assert st.st_uid==os.getuid() and 1<=st.st_size<=4096
+assert p.read_text(encoding='utf-8')
+PY
+runtime_env="$(command docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' session-openlist)"
+for setting in TASKS_DOWNLOAD_MAX_RETRY=0 TASKS_DOWNLOAD_TASK_PERSISTANT=false \
+              TASKS_COPY_MAX_RETRY=0 TASKS_COPY_TASK_PERSISTANT=false \
+              TASKS_ALLOW_RETRY_CANCELED=false; do
+  [[ "$runtime_env" == *"$setting"* ]]
+done
+for stage in 'OpenList config and PostgreSQL preflight' 'OpenList pinned image acquisition' \
+             'OpenList container launch' 'OpenList local HTTP readiness' 'OpenList admin login verification'; do
+  grep -Eq "^$stage: [0-9]+s$" "$tmp/task-startup.log"
+done
+command docker rm -f session-openlist >/dev/null
+rm -rf "$RUNNER_TEMP/openlist-data"
+test "$(db 'SELECT count(*) FROM public.x_users')" = "$users"
+test "$(count_tables)" = 8
+check_migrated
 echo 'Disposable PostgreSQL startup, persistent restart, TLS and explicit recovery passed'

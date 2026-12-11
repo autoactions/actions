@@ -2,9 +2,11 @@
 set -euo pipefail
 
 reset_admin=false
+task_runtime=false
 case "${1:-}" in
   '') test "$#" -eq 0 ;;
   --reset-admin) test "$#" -eq 1; reset_admin=true ;;
+  --task-runtime) test "$#" -eq 1; task_runtime=true ;;
   *) echo 'Unsupported OpenList startup mode' >&2; exit 1 ;;
 esac
 
@@ -151,11 +153,20 @@ if [[ "$reset_admin" == true ]]; then
 fi
 service_started=$SECONDS
 
+task_env=()
+if [[ "$task_runtime" == true ]]; then
+  task_env+=(--env TASKS_DOWNLOAD_MAX_RETRY=0 --env TASKS_DOWNLOAD_TASK_PERSISTANT=false
+    --env TASKS_COPY_MAX_RETRY=0 --env TASKS_COPY_TASK_PERSISTANT=false
+    --env TASKS_ALLOW_RETRY_CANCELED=false)
+  export OPENLIST_TASK_TOKEN_FILE="$RUNNER_TEMP/openlist-data/task-token"
+fi
+
 docker run --detach --rm --name session-openlist \
   --user "$(id -u):$(id -g)" \
   --publish 127.0.0.1:5244:5244 \
   --mount "$mount" \
   --env OPENLIST_ADMIN_PASSWORD \
+  "${task_env[@]}" \
   "$image" >/dev/null
 printf 'OpenList container launch: %ds\n' "$((SECONDS - service_started))"
 http_started=$SECONDS
@@ -177,11 +188,13 @@ login_started=$SECONDS
 python3 - <<'PY'
 import json
 import os
+from pathlib import Path
 import time
 import urllib.error
 import urllib.request
 
 password = os.environ["OPENLIST_ADMIN_PASSWORD"]
+token_file = os.environ.get("OPENLIST_TASK_TOKEN_FILE")
 url = "http://127.0.0.1:5244/api/auth/login"
 payload = json.dumps({"username": "admin", "password": password}).encode()
 for attempt in range(10):
@@ -192,7 +205,19 @@ for attempt in range(10):
         )
         with urllib.request.urlopen(request, timeout=4) as response:
             result = json.load(response)
-        if result.get("code") == 200 and (result.get("data") or {}).get("token"):
+        token = (result.get("data") or {}).get("token")
+        if result.get("code") == 200 and isinstance(token, str) and token:
+            if token_file:
+                expected = Path(os.environ["RUNNER_TEMP"]).resolve() / "openlist-data" / "task-token"
+                target = Path(token_file)
+                if target != expected or target.exists() or target.is_symlink():
+                    raise SystemExit("OpenList task token destination invalid")
+                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+                fd = os.open(target, flags, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(token)
+                    handle.flush()
+                    os.fsync(handle.fileno())
             print("OpenList admin login validated")
             break
     except (OSError, ValueError, TypeError):

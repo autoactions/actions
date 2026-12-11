@@ -198,6 +198,32 @@ HTTP readiness is not sufficient for signed Ready: the existing administrator
 login and public Tunnel API checks remain required. No production database or
 container log payload is printed.
 
+### OpenList native transfer Task (Spec #205)
+
+The `openlist-transfer` GitHub Task uses the same pinned OpenList image,
+PostgreSQL preflight/configuration, and administrator login as the existing
+Session. After a signed Task Claim, the shared startup script can provide the
+already-created login token through a mode-0600 Runner-local file; the Task
+does not perform a second login. Only this Task process sets zero automatic
+retry and disables persistence for its OpenList offline-download and copy
+tasks. Session and explicit administrator-recovery settings remain unchanged.
+
+The Task checks the mounted source and destination drivers, creates a
+Task-specific PikPak source directory, submits exactly one native HTTPS
+offline-download request with `delete_never`, waits for native download and
+copy states, and verifies source/target size and a matching SHA-256 or SHA-1
+hash. If a comparable provider hash is unavailable, it streams the missing
+side(s) and computes SHA-256 without storing file contents on the Runner.
+Existing identical targets can be reused; conflicting or unreadable targets
+stop the Task. Source removal is optional and is attempted only after target
+verification. Unknown submit/remove results are reconciled from actual files
+where possible, never blindly replayed.
+
+This source declaration is a GitHub Task candidate. Synchronizing the
+execution repository, publishing a Workflow Plan, and running a real PikPak
+to Koofr transfer each remain subject to their separately authorized
+acceptance boundaries; merging this source does not perform those actions.
+
 Windows additionally restores an exact, Node-version-scoped cf CLI cache into a
 staging directory before the existing parallel installer. The installed file
 content digest is pinned in source, independently reproduced on fresh Runners

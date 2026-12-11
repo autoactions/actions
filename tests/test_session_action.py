@@ -67,6 +67,70 @@ class SessionProtocolTests(unittest.TestCase):
                 with self.subTest(name=name, value=value), self.assertRaises(ValueError):
                     session.configuration()
 
+    def test_signed_result_uses_shared_bounded_private_receipt(self):
+        with tempfile.TemporaryDirectory() as temp:
+            result_path = Path(temp) / "receipt.json"
+            result_path.write_text('{"phase":"completed","status":"succeeded"}', encoding="utf-8")
+            result_path.chmod(0o600)
+            env = {
+                **self.settings(),
+                "RUNNER_TEMP": temp,
+                "TASK_RESULT_FILE": str(result_path),
+                "ACTIONS_ID_TOKEN_REQUEST_URL": "https://token.example.test/oidc",
+                "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "request-secret",
+            }
+            response = _MemoryReply({"result": "recorded"})
+            with mock.patch.dict(os.environ, env, clear=True), \
+                 mock.patch.object(session, "github_token", return_value="signed-jwt"), \
+                 mock.patch.object(session.OPENER, "open", return_value=response) as opening:
+                session.submit_result()
+            request = opening.call_args.args[0]
+            self.assertEqual(request.full_url, "https://example.test/github/action/result")
+            self.assertEqual(request.get_header("Authorization"), "Bearer signed-jwt")
+            body = json.loads(request.data)
+            self.assertEqual(body["attemptId"], ATTEMPT)
+            self.assertEqual(body["result"], {"phase": "completed", "status": "succeeded"})
+
+    def test_signed_result_does_not_replay_ambiguous_post(self):
+        with tempfile.TemporaryDirectory() as temp:
+            result_path = Path(temp) / "receipt.json"
+            result_path.write_text('{"status":"unknown"}', encoding="utf-8")
+            result_path.chmod(0o600)
+            env = {
+                **self.settings(),
+                "RUNNER_TEMP": temp,
+                "TASK_RESULT_FILE": str(result_path),
+                "ACTIONS_ID_TOKEN_REQUEST_URL": "https://token.example.test/oidc",
+                "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "request-secret",
+            }
+            with mock.patch.dict(os.environ, env, clear=True), \
+                 mock.patch.object(session, "github_token", return_value="signed-jwt"), \
+                 mock.patch.object(session.OPENER, "open", side_effect=OSError("transport")) as opening:
+                with self.assertRaises(session.SafeProtocolError):
+                    session.submit_result()
+            self.assertEqual(opening.call_count, 1)
+
+    def test_signed_result_rejects_world_readable_or_oversized_receipt(self):
+        with tempfile.TemporaryDirectory() as temp:
+            result_path = Path(temp) / "receipt.json"
+            env = {
+                **self.settings(),
+                "RUNNER_TEMP": temp,
+                "TASK_RESULT_FILE": str(result_path),
+                "ACTIONS_ID_TOKEN_REQUEST_URL": "https://token.example.test/oidc",
+                "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "request-secret",
+            }
+            for mode, content in ((0o644, '{"status":"ok"}'), (0o600, '{"x":"' + "a" * 5000 + '"}')):
+                result_path.write_text(content, encoding="utf-8")
+                result_path.chmod(mode)
+                with mock.patch.dict(os.environ, env, clear=True), \
+                     mock.patch.object(session, "github_token") as token, \
+                     mock.patch.object(session.OPENER, "open") as opening:
+                    with self.assertRaises(session.SafeProtocolError):
+                        session.submit_result()
+                token.assert_not_called()
+                opening.assert_not_called()
+
     def test_discovery_uses_claim_origin_and_rejects_invalid_responses(self):
         claim="https://example.test/github/action/claim"
         response=_MemoryReply({"audience":AUDIENCE})

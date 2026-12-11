@@ -1,0 +1,110 @@
+name: openlist-transfer
+on:
+  workflow_dispatch:
+    inputs:
+      attempt_id:
+        description: Server-owned logical Attempt ID
+        type: string
+        required: true
+      dispatch_id:
+        description: Server-owned dispatch correlation ID
+        type: string
+        required: true
+      capability_id:
+        description: Server-owned execution capability
+        type: string
+        required: true
+      url:
+        description: Public HTTPS file URL
+        type: string
+        required: true
+      source_path:
+        description: Existing PikPak directory for this Task's private source folder
+        type: string
+        required: true
+      destination_path:
+        description: Existing Koofr destination directory
+        type: string
+        required: true
+      delete_source:
+        description: Remove only this Task's source file after independent verification
+        type: boolean
+        default: false
+        required: false
+
+env:
+  WORKFLOW_ACTION_PUBLIC: "true"
+  WORKFLOW_ACTION_TYPE: task
+  WORKFLOW_ACTION_OUTPUT_KIND: none
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  transfer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    concurrency:
+      group: openlist-persistent-database
+      cancel-in-progress: false
+    steps:
+      - name: Checkout pinned dispatched revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Claim approved physical GitHub Task before any privileged action
+        shell: bash
+        env:
+          ATTEMPT_ID: ${{ inputs.attempt_id }}
+          DISPATCH_ID: ${{ inputs.dispatch_id }}
+          CAPABILITY_ID: ${{ inputs.capability_id }}
+          WORKFLOW_ACTION_CLAIM_URL: ${{ vars.WORKFLOW_ACTION_CLAIM_URL }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/session_action.py claim
+
+      - name: Start shared OpenList Runtime for the bounded Task
+        shell: bash
+        env:
+          SESSION_SERVICE_PASSWORD: ${{ secrets.SESSION_SERVICE_PASSWORD }}
+          OPENLIST_DATABASE_URI: ${{ secrets.OPENLIST_DATABASE_URI }}
+        run: |
+          set -euo pipefail
+          bash .github/scripts/start-openlist.sh --task-runtime
+
+      - name: Execute native PikPak download, Koofr copy, verification, and optional source removal
+        id: transfer
+        shell: bash
+        env:
+          ATTEMPT_ID: ${{ inputs.attempt_id }}
+          TRANSFER_URL: ${{ inputs.url }}
+          SOURCE_PATH: ${{ inputs.source_path }}
+          DESTINATION_PATH: ${{ inputs.destination_path }}
+          DELETE_SOURCE: ${{ inputs.delete_source }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/openlist_transfer.py
+
+      - name: Submit signed bounded Task receipt
+        if: always() && steps.transfer.outcome != 'skipped'
+        continue-on-error: true
+        shell: bash
+        env:
+          ATTEMPT_ID: ${{ inputs.attempt_id }}
+          DISPATCH_ID: ${{ inputs.dispatch_id }}
+          CAPABILITY_ID: ${{ inputs.capability_id }}
+          WORKFLOW_ACTION_CLAIM_URL: ${{ vars.WORKFLOW_ACTION_CLAIM_URL }}
+          TASK_RESULT_FILE: ${{ runner.temp }}/openlist-transfer-result.json
+        run: python3 .github/scripts/session_action.py result
+
+      - name: Remove this Runner's OpenList service and private local credentials
+        if: always()
+        shell: bash
+        run: |
+          docker rm --force session-openlist >/dev/null 2>&1 || true
+          rm -f "$RUNNER_TEMP/openlist-data/config.json" "$RUNNER_TEMP/openlist-data/task-token"
+          rm -rf "$RUNNER_TEMP/openlist-data"
+          rm -f "$RUNNER_TEMP/openlist-transfer-result.json" "$RUNNER_TEMP/openlist-transfer-result.json.tmp"

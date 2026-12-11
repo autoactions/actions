@@ -177,6 +177,49 @@ def assert_status(stage):
     raise ValueError("signed " + stage + " unavailable")
 
 
+def submit_result():
+    """Submit one bounded, signed Task receipt without replaying an uncertain POST."""
+    attempt, audience, claim = configuration()
+    path = pathlib.Path(os.environ.get("TASK_RESULT_FILE", ""))
+    temp = pathlib.Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    if path.parent.resolve() != temp or path.is_symlink():
+        raise SafeProtocolError("result_file_invalid")
+    st = path.lstat()
+    if not (stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == os.getuid()
+            and stat.S_IMODE(st.st_mode) == 0o600 and st.st_size <= 4096):
+        raise SafeProtocolError("result_file_invalid")
+    try:
+        result = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        raise SafeProtocolError("result_file_invalid") from None
+    if type(result) is not dict:
+        raise SafeProtocolError("result_shape_invalid")
+    payload = json.dumps({"attemptId": attempt, "result": result},
+                         separators=(",", ":")).encode("utf-8")
+    if len(payload) > 4096:
+        raise SafeProtocolError("result_too_large")
+    jwt = github_token(audience)
+    request = urllib.request.Request(
+        claim[:-len("/claim")] + "/result", data=payload, method="POST",
+        headers={"Authorization": "Bearer " + jwt,
+                 "Content-Type": "application/json"},
+    )
+    try:
+        with OPENER.open(request, timeout=20) as response:
+            accepted = json.load(response)
+            if response.status != 200 or type(accepted) is not dict or accepted.get("result") not in (
+                    "recorded", "already_recorded"):
+                raise ValueError("result refused")
+    except urllib.error.HTTPError as failure:
+        code = failure.code
+        failure.close()
+        raise SafeProtocolError("result_http_" + str(code)) from None
+    except Exception:
+        # A lost response may follow a committed receipt; never replay it.
+        raise SafeProtocolError("result_unconfirmed") from None
+    print("Signed bounded Task result submitted")
+
+
 def start_file():
     temp = pathlib.Path(os.environ["RUNNER_TEMP"]).resolve()
     return temp / "session-action-start"
@@ -271,7 +314,7 @@ def hold():
 def main():
     try:
         if len(sys.argv) != 2:
-            raise ValueError("expected start, claim, ready, or hold")
+            raise ValueError("expected start, claim, ready, hold, or result")
         mode = sys.argv[1]
         if mode == "start":
             start()
@@ -282,6 +325,8 @@ def main():
             mark_ready()
         elif mode == "hold":
             hold()
+        elif mode == "result":
+            submit_result()
         else:
             raise ValueError("invalid operation")
     except SafeProtocolError as failure:
