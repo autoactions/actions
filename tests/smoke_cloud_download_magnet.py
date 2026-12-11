@@ -17,7 +17,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/scripts"))
 import cloud_download as cloud
-import openlist_transfer as transfer
+import openlist_api as transfer
 
 IMAGE = "openlistteam/openlist@sha256:3d6df7eac92fd35909672fb2acab1db17e8d66bcb13abfdc12ad479de2928b41"
 FILES = {"a.txt": b"synthetic magnet A\n", "nested/b.txt": b"synthetic magnet B\n"}

@@ -80,8 +80,6 @@ jobs:
         shell: bash
         env:
           ATTEMPT_ID: ${{ inputs.attempt_id }}
-          CLOUD_URLS: ${{ inputs.urls }}
-          CLOUD_PATH: ${{ inputs.path }}
           CLOUD_TOOL: ${{ inputs.tool }}
         run: |
           set -euo pipefail

@@ -28,7 +28,7 @@ class WorkflowContract(unittest.TestCase):
                 self.assertNotIn("secrets.CLOUDFLARE_API_TOKEN", workflow[:claim])
                 self.assertIn("persist-credentials: false", workflow)
                 self.assertIn("if: always()", workflow[ready:])
-        for name in ("chrome", "code-server", "openlist", "download", "ci", "verify-action"):
+        for name in ("chrome", "code-server", "openlist", "cloud-download", "ci", "verify-action"):
             with self.subTest(unrelated=name):
                 workflow = (ROOT / ".github/workflows" / f"{name}.yml").read_text()
                 self.assertNotIn("secrets.GH_TOKEN", workflow)

@@ -48,7 +48,7 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(scope.select(dict(ENV, GITHUB_EVENT_NAME="pull_request"), unexpected)[0], ())
 
     def test_known_unrelated_and_affected_paths(self):
-        self.assertEqual(self.choose(["README.md", ".github/scripts/download_batch.py"]), ())
+        self.assertEqual(self.choose(["README.md", ".github/scripts/artifact_inputs.py"]), ())
         self.assertEqual(self.choose([".github/workflows/chrome.yml"]), ("protected",))
         self.assertEqual(self.choose([".github/workflows/openlist.yml"]), ("public",))
         self.assertEqual(self.choose([".github/workflows/chrome.yml", ".github/workflows/openlist.yml"]), scope.BOTH)

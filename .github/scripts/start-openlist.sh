@@ -7,7 +7,6 @@ cloud_download=false
 case "${1:-}" in
   '') test "$#" -eq 0 ;;
   --reset-admin) test "$#" -eq 1; reset_admin=true ;;
-  --task-runtime) test "$#" -eq 1; task_runtime=true ;;
   --cloud-download) test "$#" -eq 1; task_runtime=true; if [[ "${CLOUD_TOOL:-aria2}" == aria2 ]]; then cloud_download=true; fi ;;
   *) echo 'Unsupported OpenList startup mode' >&2; exit 1 ;;
 esac

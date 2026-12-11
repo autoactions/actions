@@ -8,8 +8,8 @@ import stat
 import sys
 
 from artifact_upload import RcloneArtifactStore, UploadError, fingerprint
-from download_batch import InvalidBatch, _destination, _source, _unique_pairs
-from download_destination import DestinationUnverified, approved_remote_path, plan_targets
+from artifact_inputs import InvalidArtifactInput, _destination, _source, _unique_pairs
+from artifact_destination import DestinationUnverified, approved_remote_path, plan_targets
 from feishu_export.exporter import FeishuExportError, _feishu_url, export_document
 from media_download import MediaError, download_media
 from web_screenshot import ScreenshotError, capture_screenshot
@@ -136,7 +136,7 @@ def main():
             raise TaskError("INPUT_INVALID")
         print("ARTIFACT_TASK_" + phase.upper() + "_OK")
         return 0
-    except (MediaError, ScreenshotError, FeishuExportError, UploadError, InvalidBatch,
+    except (MediaError, ScreenshotError, FeishuExportError, UploadError, InvalidArtifactInput,
             DestinationUnverified, TaskError) as error:
         code = str(error)
         print("ARTIFACT_TASK_FAILED:" + (code if re.fullmatch(r"[A-Z][A-Z0-9_]{0,79}", code)

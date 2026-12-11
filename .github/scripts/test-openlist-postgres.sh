@@ -164,7 +164,7 @@ test "$(count_tables)" = 8
 check_migrated
 command docker rm -f session-openlist >/dev/null
 rm -f "$RUNNER_TEMP/openlist-data/config.json"
-bash .github/scripts/start-openlist.sh --task-runtime >"$tmp/task-startup.log" 2>&1 || { cat "$tmp/task-startup.log"; exit 1; }
+CLOUD_TOOL=PikPak bash .github/scripts/start-openlist.sh --cloud-download >"$tmp/task-startup.log" 2>&1 || { cat "$tmp/task-startup.log"; exit 1; }
 cat "$tmp/task-startup.log"
 test "$(stat -c '%a' "$RUNNER_TEMP/openlist-data/task-token")" = 600
 python3 - "$RUNNER_TEMP/openlist-data/task-token" <<'PY'
@@ -203,7 +203,7 @@ printf 'synthetic transfer content\n' > "$RUNNER_TEMP/openlist-data/ci-source/fi
 python3 - "$RUNNER_TEMP/openlist-data/task-token" <<'PYNATIVE'
 import importlib.util,json,sys,time
 from pathlib import Path
-spec=importlib.util.spec_from_file_location("transfer", ".github/scripts/openlist_transfer.py")
+spec=importlib.util.spec_from_file_location("transfer", ".github/scripts/openlist_api.py")
 transfer=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(transfer)
 api=transfer.OpenListAPI(Path(sys.argv[1]).read_text())
@@ -256,7 +256,14 @@ done
 export ATTEMPT_ID=12345678-1234-4234-8234-123456789abc CLOUD_PATH=/ci-target CLOUD_TOOL=aria2
 export CLOUD_URLS="[\"http://$gateway:18097/one.txt\",\"http://$gateway:18097/two.txt\"]"
 # Bound test runtime; production uses its ordinary Task deadline.
-timeout 150 python3 .github/scripts/cloud_download.py
+python3 - "$tmp/cloud-event.json" <<'PYEVENT'
+import json,os,sys
+from pathlib import Path
+Path(sys.argv[1]).write_text(json.dumps({"inputs": {
+    "attempt_id":os.environ["ATTEMPT_ID"], "urls":os.environ["CLOUD_URLS"],
+    "path":os.environ["CLOUD_PATH"], "tool":os.environ["CLOUD_TOOL"]}}))
+PYEVENT
+GITHUB_EVENT_PATH="$tmp/cloud-event.json" timeout 150 python3 .github/scripts/cloud_download.py
 cmp "$tmp/http-fixture/one.txt" "$RUNNER_TEMP/openlist-data/ci-target/one.txt"
 cmp "$tmp/http-fixture/two.txt" "$RUNNER_TEMP/openlist-data/ci-target/two.txt"
 test ! -e "$RUNNER_TEMP/openlist-data/ci-target/_cloud-download-$ATTEMPT_ID"

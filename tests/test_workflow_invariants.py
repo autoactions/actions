@@ -78,7 +78,7 @@ class SessionWorkflowInvariants(unittest.TestCase):
                               job_env.splitlines())
 
         for name, step_name, key in (
-            ("download", "Claim approved physical GitHub Task before any privileged action",
+            ("cloud-download", "Claim approved physical GitHub Task before any privileged action",
              "WORKFLOW_ACTION_CLAIM_URL"),
             ("verify-action", "Claim approved physical Run before any task work", "CLAIM_URL"),
             ("verify-action", "Submit small signed Task result after successful work", "CLAIM_URL"),
@@ -599,7 +599,7 @@ class SessionWorkflowInvariants(unittest.TestCase):
     def test_openlist_task_runtime_reuses_login_and_disables_only_task_recovery(self):
         startup = (ROOT / ".github/scripts/start-openlist.sh").read_text()
         session = (ROOT / ".github/workflows/openlist.yml").read_text()
-        transfer = (ROOT / ".github/workflows/openlist-transfer.yml").read_text()
+        transfer = (ROOT / ".github/workflows/cloud-download.yml").read_text()
         self.assertIn("--task-runtime", startup)
         self.assertIn("config_args+=(--task-runtime)", startup)
         self.assertNotIn("TASKS_DOWNLOAD_MAX_RETRY", startup)
@@ -608,7 +608,7 @@ class SessionWorkflowInvariants(unittest.TestCase):
         self.assertIn("O_EXCL", startup)
         self.assertEqual(startup.count("/api/auth/login"), 1)
         self.assertNotIn("--task-runtime", session)
-        self.assertIn("bash .github/scripts/start-openlist.sh --task-runtime", transfer)
+        self.assertIn("bash .github/scripts/start-openlist.sh --cloud-download", transfer)
         self.assertIn("group: openlist-persistent-database", transfer)
         self.assertIn("cancel-in-progress: false", transfer)
         self.assertNotIn('print(password)', startup)
@@ -634,6 +634,8 @@ class SessionWorkflowInvariants(unittest.TestCase):
         self.assertNotIn("delete_source:", source)
         self.assertNotIn("source_path:", source)
         self.assertNotIn("destination_path:", source)
+        self.assertNotIn("CLOUD_URLS:", source)
+        self.assertNotIn("CLOUD_PATH:", source)
 
     def test_openlist_password_reset_requires_explicit_manual_recovery(self):
         startup = (ROOT / ".github/scripts/start-openlist.sh").read_text()

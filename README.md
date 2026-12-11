@@ -50,19 +50,18 @@ a private archive dependency). Unsupported remote backends are rejected.
 
 Feishu raster asset verification uses Pillow (already a private archive dependency); install it only when exporting documents.
 
-The candidate public Tasks `media-download`, `feishu-export` and
+The public Tasks `media-download`, `feishu-export` and
 `web-screenshot` reuse these helpers after signed Claim. They accept public
 HTTPS sources without query strings or credentials and a relative destination
 directory under the existing Owner-approved `DOWNLOAD_REMOTE_PATH`. Media
 selects video or normalized Opus audio and optional subtitles; screenshots
 select full-page or viewport. Feishu accepts anonymous native documents/Wikis.
-The source container uses the existing Download network isolation, no personal
+The source container uses the shared artifact Task network isolation, no personal
 Profile or cloud credentials; the separate uploader verifies its output with
 the existing rclone store. No GitHub Artifact contains source content.
 Keep destination directories separate from legacy or external clients that may
 overwrite files; native create-only protection applies to these three Tasks and
-the shared Session helper, not to arbitrary external writers. The existing
-`download` Task contract and runner are unchanged. These candidates require actual
+the shared Session helper, not to arbitrary external writers. These Tasks require actual
 execution-repository acceptance before production exposure.
 
 ### Cloudflare Action Provider
@@ -205,7 +204,7 @@ granting Session access.
 Ubuntu retains Chinese fonts and local Profile restore while its own managed
 Chrome remains supported.
 
-### Session and Download rclone (Spec #162)
+### Session and artifact Task rclone (Spec #162)
 
 Ubuntu SSH, Windows SSH/RDP PowerShell and the code-server integrated Bash
 terminal provide optional pinned rclone v1.75.2. No automatic mount or service
@@ -214,19 +213,16 @@ SHA-256 verified before installation in the Session-owned tool directory.
 A matching executable can be reused without a download; activation and
 terminal exposure require the pinned executable digest. Preparation overlaps other
 startup work within the existing budgets; failure does not prevent Ready.
-Only the four post-Claim activation/execution steps reference repository
+Only the authorized post-Claim activation/execution steps reference repository
 Secret `RCLONE_CONFIG` (raw multiline content). The Owner provisions a valid
-rclone config in the actual executor, retaining the configured Download remote
+rclone config in the actual executor, retaining the configured artifact remote
 name and destination compatibility. `DOWNLOAD_REMOTE_PATH` is a repository
 Variable. The former Environment Secret `DOWNLOAD_RCLONE_CONFIG` was retired
 by the Owner after the successful Download E2E; it is no longer consumed.
-The Download job does not bind a GitHub Environment. Its OIDC Claim continues
-to verify the exact repository identity, workflow/ref/SHA, physical Run and
-dispatch event; the active verifier does not depend on an Environment claim.
 Interactive shells receive only a private config-file path; Session cleanup
 removes the private config directory, including temporary files and token-refresh
 backups.
-Download retains its isolated uploader-only mount and remote/path controls.
+Artifact Tasks retain their isolated uploader-only mount and remote/path controls.
 Cloud permissions are enforced by the provider, not by a client-side directory
 ACL; reusing the credential does not establish read-only access. Chrome and
 OpenList are unchanged. Actual provider permission and Ready timing acceptance
@@ -250,7 +246,7 @@ container log payload is printed.
 
 ### Cloud Download Task (Spec #217)
 
-The candidate `cloud-download` Task accepts `urls` (a JSON array of links),
+The `cloud-download` Task accepts `urls` (a JSON array of links),
 `path` (an existing OpenList destination directory), and `tool`
 (`aria2` by default or `PikPak`). Only the selected native tool is used;
 115 Open is not offered until its compatibility is verified.
@@ -262,34 +258,11 @@ transfer children must finish; existing identical destination files are
 reused, conflicting files are not overwritten, and owned staging is removed
 only after all destination content is verified. Unknown mutations are
 reconciled by reading actual state without automatic replay.
-The old entrypoints remain available until production acceptance and
-authorized cutover; do not use this candidate as evidence of that cutover.
-
-### OpenList native transfer Task (Spec #205)
-
-The `openlist-transfer` GitHub Task uses the same pinned OpenList image,
-PostgreSQL preflight/configuration, and administrator login as the existing
-Session. After a signed Task Claim, the shared startup script can provide the
-already-created login token through a mode-0600 Runner-local file; the Task
-does not perform a second login. Only this Task process sets zero automatic
-retry and disables persistence for its OpenList offline-download and copy
-tasks. Session and explicit administrator-recovery settings remain unchanged.
-
-The Task checks the mounted source and destination drivers, creates a
-Task-specific PikPak source directory, submits exactly one native HTTPS
-offline-download request with `delete_never`, waits for native download and
-copy states, and verifies source/target size and a matching SHA-256 or SHA-1
-hash. If a comparable provider hash is unavailable, it streams the missing
-side(s) and computes SHA-256 without storing file contents on the Runner.
-Existing identical targets can be reused; conflicting or unreadable targets
-stop the Task. Source removal is optional and is attempted only after target
-verification. Unknown submit/remove results are reconciled from actual files
-where possible, never blindly replayed.
-
-This source declaration is a GitHub Task candidate. Synchronizing the
-execution repository, publishing a Workflow Plan, and running a real PikPak
-to Koofr transfer each remain subject to their separately authorized
-acceptance boundaries; merging this source does not perform those actions.
+The former `download` and `openlist-transfer` entries are replaced by this
+Task (Spec #217). Historical Run evidence remains readable; the shared
+artifact Task network and rclone uploader are not part of this retirement.
+Private download URLs and destination paths are read from the GitHub event
+file, not echoed as step environment variables.
 
 Windows additionally restores an exact, Node-version-scoped cf CLI cache into a
 staging directory before the existing parallel installer. The installed file

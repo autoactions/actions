@@ -376,25 +376,6 @@ jobs:
           PYCODE
           python3 "$RUNNER_TEMP/udp-fixture.py" > "$RUNNER_TEMP/udp-fixture.log" 2>&1 &
           echo "$!" > "$RUNNER_TEMP/udp-fixture.pid"
-      - name: Prepare immutable own-repository fixture and disposable aria2 image
-        shell: bash
-        env:
-          FIXTURE_COMMIT: ${{ github.event.pull_request.base.sha || github.sha }}
-        run: |
-          set -euo pipefail
-          [[ "$FIXTURE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
-          url="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${FIXTURE_COMMIT}/README.md"
-          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --max-time 30 \
-            "$url" --output "$RUNNER_TEMP/spec51-public-readme"
-          test -s "$RUNNER_TEMP/spec51-public-readme"
-          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --max-time 30 \
-            "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${FIXTURE_COMMIT}/.github/workflows/openlist.yml" \
-            --output "$RUNNER_TEMP/spec51-public-openlist-yml"
-          test -s "$RUNNER_TEMP/spec51-public-openlist-yml"
-          docker build --tag "sa51-aria2-smoke:$GITHUB_RUN_ID" - <<'DOCKERFILE'
-          FROM python:3.12-alpine@sha256:b658b05ce9c4eb97ec6fc19424818a1f31993659c2b505a532f470e83807815d
-          RUN apk add --no-cache "aria2=1.37.0-r2"
-          DOCKERFILE
       - name: Arm restricted bridge before launching any client
         shell: bash
         run: bash .github/scripts/download-network.sh setup
@@ -461,46 +442,18 @@ jobs:
           except OSError:
               raise SystemExit('PUBLIC_EGRESS_UNAVAILABLE')
           PYCODE
-      - name: Run genuine aria2 inside restricted bridge against pinned own-repository README
-        shell: bash
-        env:
-          FIXTURE_COMMIT: ${{ github.event.pull_request.base.sha || github.sha }}
-        run: |
-          set -euo pipefail
-          net="sa51-11111111"
-          gateway="$(docker network inspect -f '{{(index .IPAM.Config 0).Gateway}}' "$net")"
-          export HOST_GATEWAY="$gateway"
-          export PUBLIC_FIXTURE_URL="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${FIXTURE_COMMIT}/README.md"
-          PUBLIC_FIXTURE_SHA256="$(sha256sum "$RUNNER_TEMP/spec51-public-readme" | cut -d' ' -f1)"
-          export PUBLIC_FIXTURE_SHA256
-          export PUBLIC_FIXTURE_URL_2="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${FIXTURE_COMMIT}/.github/workflows/openlist.yml"
-          PUBLIC_FIXTURE_SHA256_2="$(sha256sum "$RUNNER_TEMP/spec51-public-openlist-yml" | cut -d' ' -f1)"
-          export PUBLIC_FIXTURE_SHA256_2
-          docker run --rm --network "$net" --dns 1.1.1.1 \
-            --sysctl net.ipv6.conf.all.disable_ipv6=1 \
-            --cap-drop ALL --security-opt no-new-privileges:true \
-            --pids-limit 128 --memory 256m --read-only \
-            --tmpfs /tmp:rw,nosuid,nodev,size=32m \
-            --env GITHUB_REPOSITORY --env HOST_GATEWAY --env PUBLIC_FIXTURE_URL --env PUBLIC_FIXTURE_SHA256 \
-            --env PUBLIC_FIXTURE_URL_2 --env PUBLIC_FIXTURE_SHA256_2 \
-            --volume "$PWD/.github/scripts:/spec51:ro" \
-            --volume "$PWD/tests/smoke_download_aria2_network.py:/smoke.py:ro" \
-            "sa51-aria2-smoke:$GITHUB_RUN_ID" python /smoke.py
-      - name: Check real aria2 DNS answer switching cannot reach private Runner service
+      - name: Verify DNS answer switching cannot reach private Runner service
         shell: bash
         run: |
           set -euo pipefail
           net="sa51-11111111"
           gateway="$(docker network inspect -f '{{(index .IPAM.Config 0).Gateway}}' "$net")"
-          export HOST_GATEWAY="$gateway"
           docker run --rm --network "$net" --dns 127.0.0.1 \
-            --sysctl net.ipv6.conf.all.disable_ipv6=1 \
-            --cap-drop ALL --security-opt no-new-privileges:true \
-            --pids-limit 128 --memory 256m --read-only \
-            --tmpfs /tmp:rw,nosuid,nodev,size=32m \
-            --env HOST_GATEWAY \
+            --sysctl net.ipv6.conf.all.disable_ipv6=1 --cap-drop ALL \
+            --security-opt no-new-privileges:true --read-only --tmpfs /tmp \
+            --env HOST_GATEWAY="$gateway" \
             --volume "$PWD/tests/smoke_download_dns_rebind.py:/smoke-dns.py:ro" \
-            "sa51-aria2-smoke:$GITHUB_RUN_ID" python /smoke-dns.py
+            python:3.12-alpine python /smoke-dns.py
       - name: Verify still-running disposable container cannot outlive bridge cleanup
         shell: bash
         run: |
@@ -525,9 +478,6 @@ jobs:
             echo 'DOWNLOAD_NETWORK_ORPHAN_STILL_RUNNING' >&2
             cleanup_failed=1
           fi
-          docker image rm -f "sa51-aria2-smoke:$GITHUB_RUN_ID" >/dev/null 2>&1 || true
-          rm -f "$RUNNER_TEMP/spec51-public-readme" "$RUNNER_TEMP/spec51-public-openlist-yml"
-          rm -rf -- "$RUNNER_TEMP/spec51-end-to-end"
           if test -s "$RUNNER_TEMP/host-fixture.pid"; then
             kill "$(cat "$RUNNER_TEMP/host-fixture.pid")" 2>/dev/null || true
           fi
@@ -540,30 +490,6 @@ jobs:
             echo "DOWNLOAD_NETWORK_CLEANUP_FAILED" >&2
             exit 1
           fi
-
-      - name: Exercise the candidate Task runtime with real public downloads and local readback
-        shell: bash
-        env:
-          FIXTURE_COMMIT: ${{ github.event.pull_request.base.sha || github.sha }}
-          ATTEMPT_ID: 11111111-1111-4111-8111-111111111111
-          DOWNLOAD_REMOTE_PATH: ci-local:downloads
-        run: |
-          set -euo pipefail
-          [[ "$FIXTURE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
-          export BATCH_JSON RCLONE_CONFIG_CONTENT
-          BATCH_JSON="$(python3 - "$FIXTURE_COMMIT" <<'PYCODE'
-          import json,os,sys
-          commit=sys.argv[1]
-          paths=['README.md','.github/workflows/openlist.yml']
-          print(json.dumps({'remote':'ci-local','downloads':[
-              {'url':'https://raw.githubusercontent.com/'+os.environ['GITHUB_REPOSITORY']+'/'+commit+'/'+path}
-              for path in paths],
-              'project_purpose':'CI-only pinned repository artifact check',
-              'duration_minutes':6},separators=(',',':')))
-          PYCODE
-          )"
-          RCLONE_CONFIG_CONTENT="$(printf '[ci-local]\ntype = local\n')"
-          bash .github/scripts/download-runner.sh
 
   smoke-windows-prerequisites:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

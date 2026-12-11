@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Spec #51 destination planning: owner-controlled base, direct file targets.
+"""Artifact destination planning: owner-controlled base, direct file targets.
 
 No random Task root. Existing remote files are never intentional targets;
 actual provider create-only atomicity is not guaranteed.
 """
-from download_batch import InvalidBatch, REMOTE, _destination
+from artifact_inputs import InvalidArtifactInput, REMOTE, _destination
 
 
 class DestinationUnverified(ValueError):
@@ -15,7 +15,7 @@ def approved_base_dir(value):
     """Require an explicit Owner-controlled relative cloud directory."""
     try:
         return _destination(value)
-    except (InvalidBatch, TypeError):
+    except (InvalidArtifactInput, TypeError):
         raise DestinationUnverified("DESTINATION_UNVERIFIED") from None
 
 
@@ -46,14 +46,14 @@ def plan_targets(batch, files_by_source, base_dir):
         try:
             if directory:
                 directory = _destination(directory)
-        except (InvalidBatch, TypeError):
+        except (InvalidArtifactInput, TypeError):
             raise DestinationUnverified("DESTINATION_UNVERIFIED") from None
         for relative_file in files:
             try:
                 path = _destination(relative_file)
                 relative_target = _destination(
                     directory + "/" + path if directory else path)
-            except (InvalidBatch, TypeError):
+            except (InvalidArtifactInput, TypeError):
                 raise DestinationUnverified("DESTINATION_UNVERIFIED") from None
             segments = tuple(part.casefold() for part in relative_target.split("/"))
             if (segments in aliases or

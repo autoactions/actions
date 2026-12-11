@@ -27,12 +27,10 @@ class RcloneTests(unittest.TestCase):
             if path.stem in {"ubuntu", "windows", "code-server"}:
                 self.assertLess(source.index("session_cli_prepare.py wait"), source.index("secrets.RCLONE_CONFIG"))
                 self.assertIn("steps.cli_prepare.outputs.safe_to_activate", source)
-            elif path.stem == "download":
-                self.assertLess(source.index("download_batch.py"), source.index("secrets.RCLONE_CONFIG"))
             else:
                 self.assertIn(path.stem, {"media-download", "feishu-export", "web-screenshot"})
                 self.assertLess(source.index("artifact_task.py validate"), source.index("secrets.RCLONE_CONFIG"))
-        self.assertEqual(consumers, {"ubuntu", "windows", "code-server", "download",
+        self.assertEqual(consumers, {"ubuntu", "windows", "code-server",
                                      "media-download", "feishu-export", "web-screenshot"})
         code = (ROOT / ".github/workflows/code-server.yml").read_text()
         self.assertIn("start-rclone", code)

@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 
-from download_destination import approved_remote_path
+from artifact_destination import approved_remote_path
 
 REMOTE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}\Z")
 BLOCK = 1024 * 1024

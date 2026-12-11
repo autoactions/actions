@@ -108,6 +108,19 @@ class Native:
 
 
 class CloudDownloadTests(unittest.TestCase):
+    def test_dispatch_event_keeps_private_values_out_of_step_env(self):
+        with tempfile.TemporaryDirectory() as temp:
+            event = Path(temp) / "event.json"
+            urls = json.dumps(["https://example.org/file?token=synthetic"])
+            event.write_text(json.dumps({"inputs":{"attempt_id":ATTEMPT,
+                "urls":urls,"path":DEST,"tool":"PikPak"}}))
+            env = {"ATTEMPT_ID":ATTEMPT,"GITHUB_EVENT_PATH":str(event)}
+            self.assertEqual(cloud.validate_inputs(cloud.task_inputs(env)),
+                             (ATTEMPT,json.loads(urls),DEST,"PikPak"))
+            event.write_text('{"inputs":{"attempt_id":"other"}}')
+            with self.assertRaises(cloud.TransferError):
+                cloud.task_inputs(env)
+
     def test_validate_declared_parameters_and_no_implicit_tool_switch(self):
         env = {"ATTEMPT_ID": ATTEMPT, "CLOUD_URLS": json.dumps(URLS), "CLOUD_PATH": DEST}
         self.assertEqual(cloud.validate_inputs(env), (ATTEMPT, URLS, DEST, "aria2"))

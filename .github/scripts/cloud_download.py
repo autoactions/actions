@@ -9,13 +9,12 @@ from pathlib import Path, PurePosixPath
 import re
 import sys
 import subprocess
+import stat
 import time
 from urllib.parse import urlsplit, parse_qs
 
-# Keep the proven native API, polling and integrity primitives while the old
-# Action is still callable. Move the shared primitives when that entry retires.
-from openlist_transfer import (
-    OpenListAPI, Receipt, TransferError, UUID, TOKEN_FILE, OPERATION_BUDGET,
+from openlist_api import (
+    OpenListAPI, TransferError, UUID, TOKEN_FILE, OPERATION_BUDGET,
     child_path, valid_path, storage_for_path, read_private_token, wait_task,
     hash_info, stream_hash, integrity, verify_target_after_source_removal,
 )
@@ -27,8 +26,55 @@ POLL_INTERVAL = 2
 CONTAINER_TEMP = PurePosixPath("/opt/openlist/data/temp/aria2")
 
 
-class CloudReceipt(Receipt):
+class CloudReceipt:
     result_file_name = "cloud-download-result.json"
+
+    def __init__(self, attempt_id: str):
+        temp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+        self.path = temp / self.result_file_name
+        self.value: dict = {
+            "attempt_id": attempt_id,
+            "status": "running",
+            "stage": "input_validation",
+        }
+        self._write(initial=True)
+        self._checkpoint()
+
+    def _write(self, initial: bool = False):
+        data = json.dumps(self.value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if len(data) > 3500:
+            raise TransferError(self.value.get("stage", "receipt"), "receipt_too_large")
+        if initial:
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(self.path, flags, 0o600)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            return
+        temp = self.path.with_name(self.path.name + ".tmp")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(temp, flags, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            st = self.path.lstat()
+            current_uid = getattr(os, "getuid", None)
+            owner_matches = current_uid is None or getattr(st, "st_uid", None) == current_uid()
+            private_mode = os.name == "nt" or stat.S_IMODE(st.st_mode) == 0o600
+            if not (stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and owner_matches
+                    and private_mode):
+                raise TransferError(self.value.get("stage", "receipt"), "receipt_file_invalid")
+            os.replace(temp, self.path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+    def update(self, **fields):
+        self.value.update(fields)
+        self._write()
+        self._checkpoint()
 
     def _checkpoint(self):
         # This receipt contains only bounded counts, stable task identities,
@@ -66,6 +112,25 @@ def validate_inputs(env):
     except (ValueError, TypeError):
         raise TransferError("input_validation", "urls_invalid_or_protocol_unsupported") from None
     return attempt, urls, path.rstrip("/"), tool
+
+
+def task_inputs(env):
+    """Read dispatch values without echoing private URLs/paths in step env."""
+    event_path = env.get("GITHUB_EVENT_PATH")
+    if not event_path:
+        return env  # Local synthetic tests.
+    try:
+        with open(event_path, "rb") as stream:
+            raw = stream.read(1024 * 1024 + 1)
+        if len(raw) > 1024 * 1024:
+            raise ValueError
+        inputs = json.loads(raw)["inputs"]
+        if type(inputs) is not dict or inputs.get("attempt_id") != env.get("ATTEMPT_ID"):
+            raise ValueError
+        return {"ATTEMPT_ID": env["ATTEMPT_ID"], "CLOUD_URLS": inputs["urls"],
+                "CLOUD_PATH": inputs["path"], "CLOUD_TOOL": inputs.get("tool", "aria2")}
+    except (OSError, ValueError, TypeError, KeyError):
+        raise TransferError("input_validation", "dispatch_inputs_invalid") from None
 
 
 def list_entries(api, path):
@@ -499,7 +564,7 @@ def main():
         return 2
     receipt = CloudReceipt(attempt)
     try:
-        values = validate_inputs(os.environ)
+        values = validate_inputs(task_inputs(os.environ))
         token = read_private_token(TOKEN_FILE)
         run_download(OpenListAPI(token), values, receipt)
         return 0

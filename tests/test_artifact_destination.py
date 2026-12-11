@@ -1,4 +1,4 @@
-"""Spec #51: direct Owner-base targets, no per-Task directory allocation."""
+"""Artifact: direct Owner-base targets, no per-Task directory allocation."""
 import json
 import sys
 from pathlib import Path
@@ -6,16 +6,11 @@ import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / '.github/scripts'
 sys.path.insert(0, str(SCRIPTS))
-from download_batch import validate, InvalidBatch
-import download_destination as dest
+import artifact_destination as dest
 
 
 def batch(*links):
-    return validate(json.dumps({
-        'remote': 'koofr',
-        'downloads': links,
-        'project_purpose': 'repository release test',
-    }))
+    return {"downloads": list(links)}
 
 
 class DestinationTests(unittest.TestCase):
@@ -81,14 +76,6 @@ class DestinationTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(dest.DestinationUnverified):
                 dest.approved_remote_path(value)
 
-    def test_untrusted_target_control_is_never_accepted(self):
-        b = json.loads(json.dumps({'remote':'koofr', 'project_purpose':'test',
-                                  'downloads':[{'url':'https://example.org/a'}]}))
-        for key in ('task_root', 'remote_base_dir', 'target_path', 'overwrite'):
-            value = dict(b)
-            value[key] = 'Downloads/other'
-            with self.subTest(key=key), self.assertRaises(InvalidBatch):
-                validate(json.dumps(value))
 
 
 if __name__ == '__main__':
