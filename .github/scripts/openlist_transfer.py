@@ -47,7 +47,9 @@ def read_private_token(path: pathlib.Path) -> str:
     if path != expected or path.is_symlink():
         raise TransferError("runtime_auth", "token_file_invalid")
     st = path.lstat()
-    if not (stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == os.getuid()
+    current_uid = getattr(os, "getuid", None)
+    owner_matches = current_uid is None or getattr(st, "st_uid", None) == current_uid()
+    if not (stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and owner_matches
             and stat.S_IMODE(st.st_mode) == 0o600 and 1 <= st.st_size <= 4096):
         raise TransferError("runtime_auth", "token_file_invalid")
     token = path.read_text(encoding="utf-8")
@@ -89,7 +91,9 @@ class Receipt:
                 handle.flush()
                 os.fsync(handle.fileno())
             st = self.path.lstat()
-            if not (stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == os.getuid()
+            current_uid = getattr(os, "getuid", None)
+            owner_matches = current_uid is None or getattr(st, "st_uid", None) == current_uid()
+            if not (stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and owner_matches
                     and stat.S_IMODE(st.st_mode) == 0o600):
                 raise TransferError(self.value.get("stage", "receipt"), "receipt_file_invalid")
             os.replace(temp, self.path)

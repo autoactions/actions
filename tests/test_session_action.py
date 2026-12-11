@@ -105,7 +105,7 @@ class SessionProtocolTests(unittest.TestCase):
             }
             response = _MemoryReply({"result": "recorded"})
             with mock.patch.dict(os.environ, env, clear=True), \
-                 mock.patch.object(session.os, "getuid", None), \
+                 mock.patch.object(session.os, "getuid", None, create=True), \
                  mock.patch.object(session, "github_token", return_value="signed-jwt"), \
                  mock.patch.object(session.OPENER, "open", return_value=response):
                 session.submit_result()
