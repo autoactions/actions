@@ -12,6 +12,17 @@ import session_tunnel as tunnel
 
 @unittest.skipUnless(sys.platform == "linux", "Linux Chrome container ownership")
 class SessionTunnelTests(unittest.TestCase):
+    def test_tunnel_pid_handles_process_exit_during_cmdline_read(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {"RUNNER_TEMP": root}):
+            (Path(root) / "session-tunnel.pid").write_text("1234")
+            with patch.object(Path, "read_bytes", side_effect=ProcessLookupError(3, "No such process")):
+                self.assertIsNone(tunnel.tunnel_pid())
+                self.assertTrue(tunnel.tunnel_stopped())
+                tunnel.stop_tunnel()
+            with patch.object(Path, "read_bytes", side_effect=PermissionError(13, "Permission denied")):
+                with self.assertRaises(PermissionError):
+                    tunnel.tunnel_pid()
+
     def test_stop_tunnel_graceful_and_stubborn_real_process(self):
         for stubborn in (False, True):
             with self.subTest(stubborn=stubborn), tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {"RUNNER_TEMP": root}):

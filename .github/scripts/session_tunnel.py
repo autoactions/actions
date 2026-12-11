@@ -17,7 +17,7 @@ def tunnel_pid():
         raise ValueError("invalid tunnel pid")
     try:
         args = (Path("/proc") / str(pid) / "cmdline").read_bytes().split(b"\0")
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
         return None
     if not args or not args[0]:
         return None
