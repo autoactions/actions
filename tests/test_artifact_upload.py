@@ -9,6 +9,10 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
+
+if sys.platform == "win32":
+    raise unittest.SkipTest("artifact upload runs on POSIX runners")
+
 import fcntl
 
 SCRIPTS = Path(__file__).resolve().parents[1] / ".github/scripts"

@@ -19,9 +19,7 @@ class MarkdownPackageTests(unittest.TestCase):
         (self.root / "assets" / "diagram.png").write_bytes(b"image fixture")
         (self.root / "unused.png").write_bytes(b"unused fixture")
         self.markdown = self.root / "source.md"
-        self.markdown.write_text(
-            "# Synthetic course\n\n![diagram](assets/diagram.png)\n",
-            encoding="utf-8")
+        self.markdown.write_bytes(b"# Synthetic course\n\n![diagram](assets/diagram.png)\n")
         self.output = self.root / "archive.zip"
 
     def tearDown(self):
@@ -46,6 +44,13 @@ class MarkdownPackageTests(unittest.TestCase):
                        self.output)
         create_package(self.markdown, "https://example.org/doc/1", "Synthetic course",
                        second)
+        self.assertEqual(self.output.read_bytes(), second.read_bytes())
+
+    def test_crlf_input_has_same_canonical_archive_as_lf(self):
+        second = self.root / "second.zip"
+        create_package(self.markdown, "https://example.org/doc/1", "Title", self.output)
+        self.markdown.write_bytes(self.markdown.read_bytes().replace(b"\n", b"\r\n"))
+        create_package(self.markdown, "https://example.org/doc/1", "Title", second)
         self.assertEqual(self.output.read_bytes(), second.read_bytes())
 
     def test_missing_or_unsafe_image_fails_before_output(self):
