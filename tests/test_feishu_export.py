@@ -1,13 +1,17 @@
 """Synthetic Feishu exporter tests; no real document, login, or network."""
 import json
 from io import BytesIO
-from PIL import Image
 from pathlib import Path
 import sys
 import shutil
 import subprocess
 import tempfile
 import unittest
+
+if sys.platform == "win32":
+    raise unittest.SkipTest("Feishu exporter runs on POSIX runners")
+
+from PIL import Image
 from unittest.mock import patch, Mock
 import zipfile
 
@@ -119,7 +123,7 @@ class FeishuExportTests(unittest.TestCase):
                         'global.fetch=async()=>({ok:true,json:async()=>++calls===1?first:next});'
                         f'({FETCH_CLIENT_VARS_FROM_PAGE_JS})().then(r=>console.log(JSON.stringify(r)));'
                     )
-                    run = subprocess.run(["node", "-"], input=script, text=True, capture_output=True,
+                    run = subprocess.run(["node", "-"], input=script, encoding="utf-8", capture_output=True,
                                          check=True, timeout=10)
                     data = json.loads(run.stdout)
                     target = self.root/f"{branch}-{index}"
