@@ -86,13 +86,14 @@ class Receipt:
         safe = {key: self.value[key] for key in keys if key in self.value}
         resume = {
             "source_directory_create": "inspect_attempt_directory_before_download",
-            "download_submit": "reconcile_download_submission_no_replay",
-            "download_wait": "poll_existing_download_task_only",
+            "destination_access_preflight": "verify_destination_access_before_start",
+            "download_submit": "inspect_attempt_directory_and_pikpak_native_state; keep_unknown_if_unlinked; no_replay",
+            "download_wait": "poll_local_download_task_only_if_original_instance_alive; otherwise_inspect_attempt_directory_and_pikpak_native_state; keep_unknown_if_unlinked; no_replay",
             "source_inspection": "inspect_source_before_copy",
             "source_ready": "inspect_destination_before_copy",
             "destination_preflight": "inspect_destination_before_copy",
             "copy_submit": "reconcile_copy_submission_no_replay",
-            "copy_wait": "poll_existing_copy_task_only",
+            "copy_wait": "poll_local_copy_task_only_if_original_instance_alive; otherwise_reconcile_source_and_destination_content; keep_unknown_if_unlinked; no_replay",
             "copy_verify": "verify_target_before_source_deletion",
             "target_verified": "verify_source_and_delete_option_before_deletion",
             "source_delete": "reconcile_source_deletion_no_replay",
@@ -550,6 +551,12 @@ def run_transfer(api: OpenListAPI, values: dict, receipt: Receipt):
                    destination_directory=values["destination_dir"],
                    source_delete_requested=values["delete_source"])
     check_mounts(api, values["source_base"], values["destination_dir"])
+    receipt.update(stage="destination_access_preflight")
+    # A refreshed first page establishes directory access without enumerating
+    # all files or consuming a download quota. Check name conflicts again
+    # after the actual source filename is known.
+    api.list_page(values["destination_dir"], 1)
+    receipt.update(stage="source_preflight")
     if api.find_name(values["source_base"], pathlib.PurePosixPath(source_dir).name) is not None:
         raise TransferError("source_preflight", "task_directory_already_exists")
     available = api.call("/api/public/offline_download_tools", query={"path": values["source_base"]})

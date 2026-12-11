@@ -62,6 +62,11 @@ class FakeAPI:
                     if self.target_exists else [])
         return []
 
+    def list_page(self, path, page):
+        self.calls.append(("list_page", path, page))
+        items = self.list_dir(path)
+        return items, len(items)
+
     def find_name(self, path, name):
         self.calls.append(("find", path, name))
         if path == SOURCE_BASE:
@@ -182,6 +187,38 @@ class OpenListTransferTests(unittest.TestCase):
         other_webdav = FakeAPI(destination_mount="/Other")
         with self.assertRaisesRegex(transfer.TransferError, "expected_pikpak_to_koofr"):
             transfer.check_mounts(other_webdav, SOURCE_BASE, "/Other/Downloads")
+
+    def test_unavailable_destination_stops_before_any_remote_write(self):
+        receipt = self.receipt()
+        for reason in ("operation_rejected", "request_unavailable", "listing_invalid"):
+            with self.subTest(reason=reason):
+                api = FakeAPI()
+                with mock.patch.object(api, "list_page", side_effect=transfer.TransferError(
+                        "openlist_api", reason)) as listing:
+                    with self.assertRaisesRegex(transfer.TransferError, reason):
+                        transfer.run_transfer(api, self.values(delete=True), receipt)
+                listing.assert_called_once_with(DEST_DIR, 1)
+                self.assertEqual(receipt.value["stage"], "destination_access_preflight")
+                self.assertNotIn("source_directory_create_submitted", receipt.value)
+                self.assertNotIn("download_submitted", receipt.value)
+                self.assertFalse(any(call[0] == "/api/fs/mkdir" for call in api.calls))
+                self.assertEqual((api.download_calls, api.copy_calls, api.remove_calls), (0, 0, 0))
+
+    def test_destination_preflight_before_download_and_conflict_check_after_download(self):
+        api = FakeAPI()
+        # Large directories only need the first page for access preflight.
+        def first_page(path, page):
+            api.calls.append(("list_page", path, page))
+            return [{"name": str(i)} for i in range(100)], 200
+
+        with mock.patch.object(api, "list_page", side_effect=first_page):
+            self.run_fake(api)
+        names = [call[0] for call in api.calls]
+        self.assertEqual(names.count("list_page"), 1)
+        self.assertLess(api.calls.index(("list_page", DEST_DIR, 1)), names.index("/api/fs/mkdir"))
+        self.assertLess(names.index("/api/fs/mkdir"), names.index("/api/fs/add_offline_download"))
+        self.assertLess(names.index("/api/task/offline_download/info"),
+                        api.calls.index(("find", DEST_DIR, FILE_NAME)))
 
     def test_delete_only_after_copy_task_and_matching_hash(self):
         api = FakeAPI()
@@ -329,9 +366,31 @@ class OpenListTransferTests(unittest.TestCase):
             receipt._checkpoint()
         line = output.getvalue()
         self.assertIn('"copy_task_id":"copy-task-1"', line)
-        self.assertIn('"resume_condition":"poll_existing_copy_task_only"', line)
+        self.assertIn("poll_local_copy_task_only_if_original_instance_alive", line)
+        self.assertIn("otherwise_reconcile_source_and_destination_content", line)
+        self.assertIn("keep_unknown_if_unlinked; no_replay", line)
         self.assertNotIn("private/file.txt", line)
         self.assertNotIn("token=private", line)
+
+    def test_download_recovery_distinguishes_original_and_destroyed_instance(self):
+        receipt = self.receipt()
+        for stage in ("download_submit", "download_wait"):
+            with self.subTest(stage=stage):
+                output = io.StringIO()
+                fields = {"stage": stage, "status": "unknown", "download_submitted": True}
+                if stage == "download_wait":
+                    fields["download_task_id"] = "download-task-1"
+                with contextlib.redirect_stdout(output):
+                    receipt.update(**fields)
+                checkpoint = json.loads(output.getvalue().split(": ", 1)[1])
+                guidance = checkpoint["resume_condition"]
+                self.assertIn("inspect_attempt_directory_and_pikpak_native_state", guidance)
+                self.assertIn("keep_unknown_if_unlinked; no_replay", guidance)
+                if stage == "download_wait":
+                    self.assertEqual(checkpoint["download_task_id"], "download-task-1")
+                    self.assertIn("poll_local_download_task_only_if_original_instance_alive", guidance)
+                else:
+                    self.assertNotIn("poll_local_download_task", guidance)
 
     def test_ambiguous_download_submission_is_not_replayed(self):
         api = FakeAPI(submission_error=transfer.TransferError("openlist_api", "request_unavailable"))
