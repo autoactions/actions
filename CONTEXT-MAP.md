@@ -3,6 +3,7 @@
 | Area | Source of truth | Read when changing |
 | --- | --- | --- |
 | GitHub Tasks and Sessions | `.github/workflows/`, `.github/scripts/` | The affected workflow, script, tests, and this repository's CI contract |
+| Reusable media, document, and artifact helpers | `.github/scripts/media_download.py`, `web_screenshot.py`, `feishu_export/`, `markdown_package.py`, `artifact_upload.py` | Their synthetic tests and Spec #200; public Task exposure still requires isolated runtime wrappers |
 | Cloudflare Actions Provider | `apps/actions-worker/` | `apps/actions-worker/CONTEXT.md`, its tests, Wrangler config, and relevant ADRs |
 | Provider maintenance and recovery | `scripts/actions-*.mjs`, `.github/workflows/release-actions.yml` | Release guard, release workflow, and the Provider compatibility ADR |
 | Public Action Contract, catalog, grants, and orchestration | `lirtual/mcp-workers`, Workflow MCP | Its current action parser/compiler, tests, and applicable task authority |

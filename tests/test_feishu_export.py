@@ -1,0 +1,373 @@
+"""Synthetic Feishu exporter tests; no real document, login, or network."""
+import json
+from io import BytesIO
+from PIL import Image
+from pathlib import Path
+import sys
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch, Mock
+import zipfile
+
+SCRIPTS = Path(__file__).resolve().parents[1] / ".github/scripts"
+sys.path.insert(0, str(SCRIPTS))
+from feishu_export import exporter
+from feishu_export.client_vars import FETCH_CLIENT_VARS_FROM_PAGE_JS
+from feishu_export.convert.fs_doc_adapter import adapt_fs_doc_payload
+from feishu_export.convert.markdown import render_block_tree
+from feishu_export.convert.palette import empty_palette
+
+
+def fixture_png():
+    output = BytesIO()
+    Image.new("RGB", (2, 2), "white").save(output, format="PNG")
+    return output.getvalue()
+
+
+PNG = fixture_png()
+
+
+def _text(value):
+    return {"initialAttributedTexts": {
+        "text": {"0": value}, "attribs": {"0": ""}}}
+
+
+def _data(include_image=False, include_diagram=False):
+    children = ["heading", "paragraph"]
+    blocks = {
+        "root": {"data": {"type": "page"}, "children": children},
+        "heading": {"data": {"type": "heading1", "text": _text("Synthetic title")},
+                    "parent_id": "root"},
+        "paragraph": {"data": {"type": "text", "text": _text("Synthetic body")},
+                      "parent_id": "root"},
+    }
+    if include_image:
+        children.append("image")
+        blocks["image"] = {"data": {"type": "image", "image": {
+            "token": "synthetic-image-token", "name": "sample"}},
+            "parent_id": "root"}
+    if include_diagram:
+        children.append("diagram")
+        blocks["diagram"] = {"data": {"type": "diagram", "diagram": {
+            "data": {"mxCellMap": {
+                "cell": {"vertex": "1", "value": "Box", "style": "rounded=1;fillColor=#ffffff",
+                         "mxGeometry": {"x": 0, "y": 0, "width": 80, "height": 40}},
+            }, "mxCellList": ["cell"]}}}, "parent_id": "root"}
+    return {"ok": True, "paginationComplete": True, "gaps": [], "objToken": "synthetic-object-token",
+            "host": "tenant.feishu.cn", "title": "Synthetic title",
+            "data": {"block_map": blocks, "block_sequence": children}}
+
+
+class FakeContext:
+    class Settings:
+        default_timeout = 30_000
+
+    _timeout_settings = Settings()
+
+    def cookies(self, urls=None):
+        return []
+
+
+class FakePage:
+    def __init__(self, data):
+        self.data = data
+        self.url = "about:blank"
+        self.redirect_to = None
+        self.context = FakeContext()
+
+    def goto(self, url, **kwargs):
+        self.url = self.redirect_to or url
+
+    def evaluate(self, expression):
+        return self.data
+
+    def set_default_timeout(self, timeout):
+        pass
+
+    def wait_for_timeout(self, timeout):
+        pass
+
+
+class FeishuExportTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js for actual page JavaScript")
+    def test_page_response_shape_controls_real_export(self):
+        initial = _data()["data"]
+        valid_end = {"code": 0, "data": {"block_map": {}, "has_more": False}}
+        malformed = [{"code": 0}, {"code": 0, "data": None}, {"code": 0, "data": {}},
+                     {"code": 0, "data": {"block_map": {}}},
+                     {"code": 0, "data": {"block_map": {}, "has_more": "false"}},
+                     {"code": 0, "data": {"block_map": None, "has_more": False}}]
+        # Exercise both main and skipped-subtree pagination with the actual JS.
+        for branch, flags in [("main", {"has_more": True, "cursor": "next"}),
+                              ("subtree", {"has_more": False, "skip_blocks": ["heading"]})]:
+            first = {"code": 0, "data": {**initial, **flags}}
+            for index, page in enumerate(malformed + [valid_end]):
+                with self.subTest(branch=branch, page=page):
+                    script = (
+                        'global.location={href:"https://tenant.feishu.cn/docx/abcdefgh1234"};'
+                        'global.document={title:"Fixture"};'
+                        f'let first={json.dumps(first)}, next={json.dumps(page)}, calls=0;'
+                        'global.fetch=async()=>({ok:true,json:async()=>++calls===1?first:next});'
+                        f'({FETCH_CLIENT_VARS_FROM_PAGE_JS})().then(r=>console.log(JSON.stringify(r)));'
+                    )
+                    run = subprocess.run(["node", "-"], input=script, text=True, capture_output=True,
+                                         check=True, timeout=10)
+                    data = json.loads(run.stdout)
+                    target = self.root/f"{branch}-{index}"
+                    if page == valid_end:
+                        self.assertIs(data["paginationComplete"], True)
+                        with patch.object(exporter, "extract_page_palette", return_value={}):
+                            exporter.export_document(FakePage(data),
+                                "https://tenant.feishu.cn/docx/abcdefgh1234", target)
+                        self.assertTrue((target/"archive.zip").is_file())
+                    else:
+                        self.assertIs(data["paginationComplete"], False)
+                        self.assertTrue(data["gaps"])
+                        with self.assertRaisesRegex(exporter.FeishuExportError, "DOCUMENT_INCOMPLETE"):
+                            exporter.export_document(FakePage(data),
+                                "https://tenant.feishu.cn/docx/abcdefgh1234", target)
+                        self.assertFalse((target/"archive.zip").exists())
+
+    def test_partial_pagination_never_packages_document(self):
+        for index, change in enumerate([
+                {"paginationComplete":False,"gaps":[{"category":"pagination"}]},
+                {"paginationComplete":False,"gaps":[]},
+                {"paginationComplete":True,"gaps":[{"category":"subtree-pagination"}]},
+                {"paginationComplete":None}]):
+            data = {**_data(), **change}
+            with self.subTest(change=change), self.assertRaisesRegex(exporter.FeishuExportError,"DOCUMENT_INCOMPLETE"):
+                exporter.export_document(FakePage(data),
+                    "https://tenant.feishu.cn/docx/abcdefgh1234", self.root/str(index))
+            self.assertFalse((self.root/str(index)/"archive.zip").exists())
+
+    def test_real_export_preserves_escaped_image_and_strips_query(self):
+        data = _data(include_image=True)
+        data["data"]["block_map"]["image"]["data"]["image"]["name"] = "a]b"
+        with patch.object(exporter, "extract_page_palette", return_value={}), \
+                patch.object(exporter, "_download", return_value=(PNG, "image/png")):
+            result = exporter.export_document(FakePage(data),
+                "https://tenant.feishu.cn/docx/abcdefgh1234?token=synthetic", self.root/"doc")
+        with zipfile.ZipFile(result["package"]["path"]) as z:
+            images = [n for n in z.namelist() if n.startswith("images/")]
+            self.assertEqual(1, len(images))
+            self.assertIn(images[0], z.read("document.md").decode())
+            self.assertNotIn("?", json.loads(z.read("structure/meta.json"))["sourceUrl"])
+
+    def test_unknown_blocks_and_missing_board_fail(self):
+        for kind, code in [("unknown", "DOCUMENT_UNSUPPORTED"), ("board", "ASSET_UNVERIFIED")]:
+            data = _data()
+            data["data"]["block_map"]["root"]["children"].append("bad")
+            data["data"]["block_map"]["bad"] = {"data":{"type":kind},"parent_id":"root"}
+            with patch.object(exporter, "extract_page_palette", return_value={}):
+                with self.assertRaisesRegex(exporter.FeishuExportError, code):
+                    exporter.export_document(FakePage(data),
+                        "https://tenant.feishu.cn/docx/abcdefgh1234", self.root/kind)
+            self.assertFalse((self.root/kind/"archive.zip").exists())
+
+    def test_corrupt_image_rejected(self):
+        with self.assertRaisesRegex(ValueError, "ASSET_UNVERIFIED"):
+            exporter.AssetSink(self.root).save_image(b"\x89PNG\r\n\x1a\nfixture", "image/png")
+
+    def test_asset_requests_use_browser_cookie_jar_and_validate_redirects(self):
+        page = Mock()
+        response = Mock(status=200, ok=True, headers={})
+        response.body.return_value = PNG
+        page.request.get.return_value = response
+        exporter._download_images(page, "tenant.feishu.cn", "obj",
+            [{"token":"i","url":"https://other.feishu.cn/image.png"}], [], exporter.AssetSink(self.root))
+        page.context.cookies.assert_not_called()
+        self.assertNotIn("Cookie", page.request.get.call_args.kwargs["headers"])
+        self.assertEqual(0, page.request.get.call_args.kwargs["max_redirects"])
+        response.dispose.assert_called_once()
+        page.request.get.reset_mock()
+        page.request.get.return_value = Mock(status=302, headers={"location":"https://example.org/x"})
+        with self.assertRaisesRegex(exporter.FeishuExportError, "ASSET_SOURCE_INVALID"):
+            exporter._download(page, ["https://tenant.feishu.cn/image.png"], {})
+        self.assertEqual(1, page.request.get.call_count)
+
+    def test_native_docx_and_wiki_export_only_markdown_package(self):
+        for path in ("/docx/abcdefgh1234", "/wiki/abcdefgh1234"):
+            with self.subTest(path=path):
+                output = self.root / path.split("/")[1]
+                page = FakePage(_data())
+                with patch.object(exporter, "extract_page_palette", return_value={}):
+                    result = exporter.export_document(
+                        page, "https://tenant.feishu.cn" + path, output)
+                with zipfile.ZipFile(result["package"]["path"]) as archive:
+                    self.assertEqual({"document.md", "structure/meta.json"},
+                                     set(archive.namelist()))
+                    body = archive.read("document.md").decode()
+                    self.assertIn("# Synthetic title", body)
+                    self.assertIn("Synthetic body", body)
+                    self.assertEqual("Synthetic title",
+                                     json.loads(archive.read("structure/meta.json"))["title"])
+                    self.assertNotIn(".pdf", " ".join(archive.namelist()))
+                    self.assertNotIn(".html", " ".join(archive.namelist()))
+
+    def test_image_token_is_downloaded_and_referenced_locally(self):
+        output = self.root / "doc"
+        page = FakePage(_data(include_image=True))
+        with patch.object(exporter, "extract_page_palette", return_value={}), \
+                patch.object(exporter, "_download", return_value=(PNG, "image/png")):
+            result = exporter.export_document(
+                page, "https://tenant.feishu.cn/docx/abcdefgh1234", output)
+        with zipfile.ZipFile(result["package"]["path"]) as archive:
+            body = archive.read("document.md").decode()
+            image_name = next(name for name in archive.namelist() if name.startswith("images/"))
+            self.assertIn(image_name, body)
+            self.assertEqual(PNG, archive.read(image_name))
+
+    def test_repeated_image_token_downloads_once_and_shares_asset(self):
+        data = _data(include_image=True)
+        data["data"]["block_map"]["root"]["children"].append("image-copy")
+        data["data"]["block_map"]["image-copy"] = {
+            "data": {"type": "image", "image": {"token": "synthetic-image-token"}},
+            "parent_id": "root"}
+        data["data"]["block_sequence"].append("image-copy")
+        page = FakePage(data)
+        output = self.root / "doc-repeat"
+        with patch.object(exporter, "extract_page_palette", return_value={}), \
+                patch.object(exporter, "_download", return_value=(PNG, "image/png")) as download:
+            exporter.export_document(
+                page, "https://tenant.feishu.cn/docx/abcdefgh1234", output)
+        self.assertEqual(1, download.call_count)
+        with zipfile.ZipFile(output / "archive.zip") as archive:
+            self.assertEqual(1, sum(name.startswith("images/") for name in archive.namelist()))
+
+    def test_diagram_is_rendered_as_referenced_svg(self):
+        output = self.root / "doc-diagram"
+        page = FakePage(_data(include_diagram=True))
+        with patch.object(exporter, "extract_page_palette", return_value={}):
+            exporter.export_document(
+                page, "https://tenant.feishu.cn/docx/abcdefgh1234", output)
+        with zipfile.ZipFile(output / "archive.zip") as archive:
+            name = next(name for name in archive.namelist() if name.endswith(".svg"))
+            body = archive.read("document.md").decode()
+            self.assertIn(name, body)
+            self.assertIn("<svg", archive.read(name).decode())
+
+    def test_login_redirect_and_non_feishu_source_fail_closed(self):
+        page = FakePage(_data())
+        with self.assertRaisesRegex(exporter.FeishuExportError, "SOURCE_INVALID"):
+            exporter.export_document(page, "https://example.com/docx/abcdefgh1234",
+                                     self.root / "out")
+        page.redirect_to = "https://accounts.feishu.cn/login"
+        with self.assertRaisesRegex(exporter.FeishuExportError, "AUTH_REQUIRED"):
+            exporter.export_document(page, "https://tenant.feishu.cn/docx/abcdefgh1234",
+                                     self.root / "auth")
+        page.redirect_to = "https://example.org/login"
+        with self.assertRaisesRegex(exporter.FeishuExportError, "SOURCE_REDIRECTED"):
+            exporter.export_document(page, "https://tenant.feishu.cn/docx/abcdefgh1234",
+                                     self.root / "redirect")
+
+    def test_signed_doc_payload_adapter_preserves_markdown_text(self):
+        payload = {"blocks": {
+            "blockId": "root", "type": 1,
+            "blockAttr": {"page": {"elements": [{"text_run": {"content": "Signed title"}}]}},
+            "childrens": [
+                {"blockId": "heading", "type": 3,
+                 "blockAttr": {"heading1": {"elements": [{"text_run": {"content": "Chapter"}}]}}},
+                {"blockId": "body", "type": 2,
+                 "blockAttr": {"text": {"elements": [{"text_run": {
+                     "content": "Body", "text_element_style": {"bold": True}}}]}}},
+            ],
+        }}
+        adapted = adapt_fs_doc_payload(payload, empty_palette())
+        markdown = render_block_tree(adapted["tree"])["markdown"]
+        self.assertEqual("Signed title", adapted["title"])
+        self.assertIn("# Chapter", markdown)
+        self.assertIn("**Body**", markdown)
+
+    def test_signed_payload_export_packages_only_referenced_assets(self):
+        payload = {"blocks": {
+            "blockId": "root", "type": 1,
+            "blockAttr": {"page": {"elements": [{"text_run": {"content": "Signed title"}}]}},
+            "childrens": [
+                {"blockId": "heading", "type": 3,
+                 "blockAttr": {"heading1": {"elements": [{"text_run": {"content": "Chapter"}}]}}},
+                {"blockId": "image-block", "type": 27,
+                 "blockAttr": {"image": {"token": "image-token", "name": "lesson image"}}},
+                {"blockId": "board-block", "type": 43,
+                 "blockAttr": {"board": {"token": "board-token"}}},
+            ],
+        }}
+        png = PNG
+        output = self.root / "signed"
+        result = exporter.export_signed_payload(
+            payload,
+            "https://yitang.top/fs-doc/acl12345/doc12345?fromAcl=lesson-founder",
+            output,
+            image_assets={"image-token": (png, "image/png")},
+            board_assets={"board-token": (png, "image/png")},
+            palette=empty_palette(),
+        )
+        with zipfile.ZipFile(result["package"]["path"]) as archive:
+            self.assertEqual(4, len(archive.namelist()))
+            self.assertIn("# Chapter", archive.read("document.md").decode())
+            body = archive.read("document.md").decode()
+            self.assertIn("![lesson image](<images/", body)
+            self.assertIn("![画板](<images/", body)
+            meta = json.loads(archive.read("structure/meta.json"))
+            self.assertEqual("https://yitang.top/fs-doc/acl12345/doc12345", meta["sourceUrl"])
+            self.assertEqual("Signed title", meta["title"])
+            self.assertNotIn("fromAcl", meta["sourceUrl"])
+
+    def test_signed_shared_image_url_preserves_distinct_token_identity(self):
+        import hashlib
+        from markdown_package import IMAGE
+        url = "https://cdn.example.org/shared.png"
+        payload = {"blocks": {
+            "blockId": "root", "type": 1,
+            "blockAttr": {"page": {"elements": [{"text_run": {"content": "Fixture"}}]}},
+            "childrens": [
+                {"blockId": "a", "type": 27, "blockAttr": {"image":
+                    {"token":"fixture","cdnUrl":url,"name":"first"}}},
+                {"blockId": "b", "type": 27, "blockAttr": {"image":
+                    {"token":"fixture-long","cdnUrl":url,"name":"second"}}},
+            ],
+        }}
+        rendered = render_block_tree(adapt_fs_doc_payload(payload,empty_palette())["tree"])
+        self.assertEqual([url,url],[x["url"] for x in rendered["images"]])
+        second = BytesIO()
+        Image.new("RGB",(2,2),"black").save(second,format="PNG")
+        result = exporter.export_signed_payload(
+            payload,"https://yitang.top/fs-doc/acl12345/doc12345",self.root/"aliases",
+            image_assets={"fixture":(PNG,"image/png"),"fixture-long":(second.getvalue(),"image/png")},
+            palette=empty_palette())
+        with zipfile.ZipFile(result["package"]["path"]) as archive:
+            refs = [m.group(1) or m.group(2) for m in IMAGE.finditer(archive.read("document.md").decode())]
+            self.assertEqual(["images/"+hashlib.sha256(t.encode()).hexdigest()+".png"
+                              for t in ("fixture","fixture-long")],refs)
+            self.assertEqual(PNG,archive.read(refs[0]))
+            self.assertEqual(second.getvalue(),archive.read(refs[1]))
+
+    def test_image_replacement_does_not_modify_body_or_prefixes(self):
+        raw = "feishu-asset://a ![first](<feishu-asset://a>) ![long](<feishu-asset://ab>)"
+        self.assertEqual("feishu-asset://a ![first](<images/one.png>) ![long](<images/two.png>)",
+            exporter._replace_image_references(raw,{"feishu-asset://a":"images/one.png",
+                                                    "feishu-asset://ab":"images/two.png"}))
+
+    def test_signed_payload_export_rejects_missing_referenced_image(self):
+        payload = {"blocks": {
+            "blockId": "root", "type": 1,
+            "blockAttr": {"page": {"elements": [{"text_run": {"content": "Signed title"}}]}},
+            "childrens": [{"blockId": "image-block", "type": 27,
+                           "blockAttr": {"image": {"token": "missing-image"}}}],
+        }}
+        with self.assertRaisesRegex(exporter.FeishuExportError, "ASSET_DOWNLOAD_FAILED"):
+            exporter.export_signed_payload(
+                payload, "https://yitang.top/fs-doc/acl12345/doc12345",
+                self.root / "missing", palette=empty_palette())
+
+
+if __name__ == "__main__":
+    unittest.main()

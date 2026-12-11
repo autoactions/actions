@@ -15,7 +15,7 @@ SPEC.loader.exec_module(rclone)
 
 
 class RcloneTests(unittest.TestCase):
-    def test_only_four_post_claim_steps_reference_secret(self):
+    def test_only_approved_post_claim_steps_reference_secret(self):
         consumers = set()
         for path in (ROOT / ".github/workflows").glob("*.yml"):
             source = path.read_text()
@@ -24,12 +24,16 @@ class RcloneTests(unittest.TestCase):
             consumers.add(path.stem)
             self.assertEqual(source.count("secrets.RCLONE_CONFIG"), 1)
             self.assertLess(source.index("session_action.py claim"), source.index("secrets.RCLONE_CONFIG"))
-            if path.stem != "download":
+            if path.stem in {"ubuntu", "windows", "code-server"}:
                 self.assertLess(source.index("session_cli_prepare.py wait"), source.index("secrets.RCLONE_CONFIG"))
                 self.assertIn("steps.cli_prepare.outputs.safe_to_activate", source)
-            else:
+            elif path.stem == "download":
                 self.assertLess(source.index("download_batch.py"), source.index("secrets.RCLONE_CONFIG"))
-        self.assertEqual(consumers, {"ubuntu", "windows", "code-server", "download"})
+            else:
+                self.assertIn(path.stem, {"media-download", "feishu-export", "web-screenshot"})
+                self.assertLess(source.index("artifact_task.py validate"), source.index("secrets.RCLONE_CONFIG"))
+        self.assertEqual(consumers, {"ubuntu", "windows", "code-server", "download",
+                                     "media-download", "feishu-export", "web-screenshot"})
         code = (ROOT / ".github/workflows/code-server.yml").read_text()
         self.assertIn("start-rclone", code)
         self.assertNotIn("secrets.GH_TOKEN", code)

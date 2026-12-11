@@ -15,6 +15,56 @@ Provider/Consumer release. Renaming the source repository does not itself deploy
 
 Runtime behavior is defined by the workflows and tests. Production execution and authorization are managed separately.
 
+### Reusable media and artifact helpers (Spec #200)
+
+The Actions repository now contains local Session helpers for media download,
+anonymous web screenshots, compact Markdown packaging, and Koofr upload with
+content verification. `media_download.py prepare` and
+`web_screenshot.py prepare` install their pinned tool only when explicitly requested; ordinary
+Session startup does not install them. The media command accepts a source URL
+from stdin (`-`) so signed query strings need not appear in shell history or
+process arguments. Its receipt records only a source identity hash and verified
+file hashes.
+
+`markdown_package.py` packages an already-exported Markdown document and only
+its referenced local images as deterministic `archive.zip`, with
+`structure/meta.json` containing the source URL and title. The generic
+`feishu_export.exporter.export_document(page, source_url, output_dir)` consumes
+an already-managed Playwright page for native Feishu document/Wiki sources,
+converts supported blocks to Markdown, and saves referenced images, boards,
+and diagrams locally before packaging. It does not start a browser or manage
+login. It emits no HTML/PDF, attachments, or Sheet exports. Signed `fs-doc`
+payloads can be passed to `exporter.export_signed_payload` with already-fetched
+image and board bytes; that data-only path converts and packages them without
+login or network access. The private Skill still owns signed-source fetching,
+authentication, and media retrieval. Query strings are omitted from archive
+source metadata.
+`artifact_upload.py` uses the existing Session
+rclone configuration; identical remote content is skipped, different content
+is a conflict, and every new upload is read back and checked. For Koofr, the
+shared helper uses the native create-only endpoint (no overwrite or autorename)
+to prevent competing creators from replacing the winner. Existing rclone
+configuration, directory creation, listing and readback are reused. The
+on-demand uploader needs cryptography for rclone password de-obscuring (already
+a private archive dependency). Unsupported remote backends are rejected.
+
+Feishu raster asset verification uses Pillow (already a private archive dependency); install it only when exporting documents.
+
+The candidate public Tasks `media-download`, `feishu-export` and
+`web-screenshot` reuse these helpers after signed Claim. They accept public
+HTTPS sources without query strings or credentials and a relative destination
+directory under the existing Owner-approved `DOWNLOAD_REMOTE_PATH`. Media
+selects video or normalized Opus audio and optional subtitles; screenshots
+select full-page or viewport. Feishu accepts anonymous native documents/Wikis.
+The source container uses the existing Download network isolation, no personal
+Profile or cloud credentials; the separate uploader verifies its output with
+the existing rclone store. No GitHub Artifact contains source content.
+Keep destination directories separate from legacy or external clients that may
+overwrite files; native create-only protection applies to these three Tasks and
+the shared Session helper, not to arbitrary external writers. The existing
+`download` Task contract and runner are unchanged. These candidates require actual
+execution-repository acceptance before production exposure.
+
 ### Cloudflare Action Provider
 
 The existing `cloudflare-actions` Worker exposes the reviewed Bark and Email

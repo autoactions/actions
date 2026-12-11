@@ -47,7 +47,8 @@ jobs:
         run: |
           test -x /usr/sbin/nginx
           python3 -m py_compile .github/scripts/session_action.py
-          python3 -m unittest discover -s tests -p 'test_*.py'
+          python3 -m pip install --target "$RUNNER_TEMP/artifact-test-deps" Pillow==13.0.0
+          PYTHONPATH="$RUNNER_TEMP/artifact-test-deps" python3 -m unittest discover -s tests -p 'test_*.py'
       - name: Verify cross-step Ubuntu CLI installation receipt
         run: python3 .github/scripts/session_cli_prepare.py wait
       - name: Check Ubuntu Runner password SSH prerequisites (read-only)

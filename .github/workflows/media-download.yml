@@ -1,0 +1,82 @@
+name: media-download
+on:
+  workflow_dispatch:
+    inputs:
+      attempt_id:
+        description: Server-owned logical Attempt ID
+        type: string
+        required: true
+      dispatch_id:
+        description: Server-owned dispatch correlation ID
+        type: string
+        required: true
+      capability_id:
+        description: Server-owned execution capability
+        type: string
+        required: true
+      source_url:
+        description: Approved public HTTPS source without credentials or query
+        type: string
+        required: true
+      destination_dir:
+        description: Relative directory under the Owner-approved remote base
+        type: string
+        required: true
+      media_kind:
+        description: Select video or normalized Opus audio
+        type: choice
+        required: true
+        options: [video, audio]
+      subtitles:
+        description: Include available subtitles
+        type: boolean
+        required: false
+        default: false
+
+env:
+  WORKFLOW_ACTION_PUBLIC: "true"
+  WORKFLOW_ACTION_TYPE: task
+  WORKFLOW_ACTION_OUTPUT_KIND: none
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  artifact:
+    runs-on: ubuntu-latest
+    # OIDC identity is pinned directly; a GitHub Environment is not required.
+    timeout-minutes: 300
+    steps:
+      - name: Checkout pinned dispatched revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Claim approved physical GitHub Task before any privileged action
+        shell: bash
+        env:
+          ATTEMPT_ID: ${{ inputs.attempt_id }}
+          DISPATCH_ID: ${{ inputs.dispatch_id }}
+          CAPABILITY_ID: ${{ inputs.capability_id }}
+          WORKFLOW_ACTION_CLAIM_URL: ${{ vars.WORKFLOW_ACTION_CLAIM_URL }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/session_action.py claim
+
+      - name: Validate public-source artifact request
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/artifact_task.py validate media-download
+
+      - name: Produce and upload verified isolated artifact
+        shell: bash
+        env:
+          ATTEMPT_ID: ${{ inputs.attempt_id }}
+          DOWNLOAD_REMOTE_PATH: ${{ vars.DOWNLOAD_REMOTE_PATH }}
+          RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}
+        run: |
+          set -euo pipefail
+          bash .github/scripts/artifact-task-runner.sh media-download
