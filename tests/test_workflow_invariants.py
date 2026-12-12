@@ -637,6 +637,21 @@ class SessionWorkflowInvariants(unittest.TestCase):
         self.assertNotIn("CLOUD_URLS:", source)
         self.assertNotIn("CLOUD_PATH:", source)
 
+    def test_cloud_download_public_input_contract_uses_native_string_transport(self):
+        import json
+        source = (ROOT / ".github/workflows/cloud-download.yml").read_text()
+        rules_line = next(line for line in source.splitlines()
+                          if line.startswith("  WORKFLOW_ACTION_INPUT_RULES: "))
+        rules = json.loads(rules_line.split(": ", 1)[1].strip("'"))
+        self.assertEqual(rules, {
+            "urls": {"type": "array", "items": {"type": "string", "minLength": 1},
+                     "minItems": 1},
+            "path": {"minLength": 2, "pattern": "^/"},
+        })
+        self.assertIn("      urls:\n        description: JSON array of download links\n        type: string", source)
+        self.assertIn("default: aria2", source)
+        self.assertNotIn('"tool"', rules_line)
+
     def test_openlist_password_reset_requires_explicit_manual_recovery(self):
         startup = (ROOT / ".github/scripts/start-openlist.sh").read_text()
         session = (ROOT / ".github/workflows/openlist.yml").read_text()

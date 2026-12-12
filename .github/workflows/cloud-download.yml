@@ -34,6 +34,7 @@ on:
 env:
   WORKFLOW_ACTION_PUBLIC: "true"
   WORKFLOW_ACTION_TYPE: task
+  WORKFLOW_ACTION_INPUT_RULES: '{"urls":{"type":"array","items":{"type":"string","minLength":1},"minItems":1},"path":{"minLength":2,"pattern":"^/"}}'
   WORKFLOW_ACTION_OUTPUT_KIND: none
 
 permissions:
