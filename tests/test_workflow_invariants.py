@@ -637,6 +637,19 @@ class SessionWorkflowInvariants(unittest.TestCase):
         self.assertNotIn("CLOUD_URLS:", source)
         self.assertNotIn("CLOUD_PATH:", source)
 
+    def test_session_duration_rules_use_native_number_transport(self):
+        import json
+        for name in ("ubuntu", "windows", "chrome", "code-server", "openlist"):
+            with self.subTest(action=name):
+                source = (ROOT / f".github/workflows/{name}.yml").read_text()
+                line = next(line for line in source.splitlines()
+                            if line.startswith("  WORKFLOW_ACTION_INPUT_RULES: "))
+                self.assertEqual(json.loads(line.split(": ", 1)[1].strip("'")), {
+                    "duration_minutes": {"type": "integer", "minimum": 1, "maximum": 300},
+                })
+                self.assertIn("      duration_minutes:\n        description: Session lifetime (minutes)\n        type: number\n        default: 300\n        required: false", source)
+                self.assertIn("timeout-minutes: 360", source)
+
     def test_cloud_download_public_input_contract_uses_native_string_transport(self):
         import json
         source = (ROOT / ".github/workflows/cloud-download.yml").read_text()
