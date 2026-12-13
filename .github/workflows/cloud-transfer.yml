@@ -34,7 +34,7 @@ on:
 env:
   WORKFLOW_ACTION_PUBLIC: "true"
   WORKFLOW_ACTION_TYPE: task
-  WORKFLOW_ACTION_INPUT_RULES: '{"source":{"minLength":2,"pattern":"^/"},"path":{"minLength":2,"pattern":"^/"}}'
+  WORKFLOW_ACTION_INPUT_RULES: '{"source":{"minLength":2,"pattern":"^/","examples":["/Storage/Folder/File.txt"]},"path":{"minLength":2,"pattern":"^/","examples":["/Storage/Folder"]}}'
   WORKFLOW_ACTION_OUTPUT_KIND: structured
   WORKFLOW_ACTION_OUTPUT_SCHEMA: '{"type":"object","additionalProperties":false,"required":["status","stage","outcome","summary"],"properties":{"status":{"type":"string","enum":["succeeded","failed","unknown"]},"stage":{"type":"string","maxLength":80},"summary":{"type":"string","maxLength":300},"reason":{"type":"string","maxLength":160},"resume_condition":{"type":"string","maxLength":80},"verified_files":{"type":"integer","minimum":0},"copy_task_id":{"type":"string","maxLength":256},"copy_reconciled":{"type":"boolean"},"outcome":{"type":"string","enum":["copied","moved","partial","unknown","failed"]},"operation":{"type":"string","enum":["copy","move"]},"total_files":{"type":"integer","minimum":0},"total_dirs":{"type":"integer","minimum":0},"removed_files":{"type":"integer","minimum":0},"removed_dirs":{"type":"integer","minimum":0}}}'
 

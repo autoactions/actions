@@ -650,6 +650,13 @@ class SessionWorkflowInvariants(unittest.TestCase):
         self.assertIn("          - move", source)
         self.assertIn("description: Source", source)
         self.assertIn("description: Destination", source)
+        import json
+        rules_line = next(line for line in source.splitlines()
+                          if line.startswith("  WORKFLOW_ACTION_INPUT_RULES: "))
+        self.assertEqual(json.loads(rules_line.split(": ", 1)[1].strip("'")), {
+            "source": {"minLength": 2, "pattern": "^/", "examples": ["/Storage/Folder/File.txt"]},
+            "path": {"minLength": 2, "pattern": "^/", "examples": ["/Storage/Folder"]},
+        })
         self.assertNotIn("CLOUD_PATH:", source)
         self.assertNotIn("CLOUD_SOURCE:", source)
 
@@ -675,7 +682,7 @@ class SessionWorkflowInvariants(unittest.TestCase):
         self.assertEqual(rules, {
             "urls": {"type": "array", "items": {"type": "string", "minLength": 1},
                      "minItems": 1},
-            "path": {"minLength": 2, "pattern": "^/"},
+            "path": {"minLength": 2, "pattern": "^/", "examples": ["/Storage/Folder"]},
         })
         self.assertIn("      urls:\n        description: Download links\n        type: string", source)
         self.assertIn("default: aria2", source)

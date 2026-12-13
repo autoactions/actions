@@ -4,7 +4,7 @@
 
 - `.github/workflows/` and `.github/scripts/` own GitHub-hosted Task and Session behavior.
 - `apps/actions-worker/` owns the Cloudflare Provider's native Action declarations, handlers, and Worker configuration. Read its `CONTEXT.md` and the applicable ADR before changing Provider behavior.
-- `workflow_dispatch.inputs` owns native Action field names, types, defaults and choices; `WORKFLOW_ACTION_INPUT_RULES` only adds constraints GitHub cannot express. Workflow MCP owns the public Action Contract, discovery, validation, authorization, invocation admission, and orchestration. Do not duplicate its public contract or grant policy here.
+- `workflow_dispatch.inputs` owns native Action field names, types, defaults and choices; `WORKFLOW_ACTION_INPUT_RULES` only adds constraints and input example annotations GitHub cannot express. Workflow MCP owns the public Action Contract, discovery, validation, authorization, invocation admission, and orchestration. Do not duplicate its public contract or grant policy here.
 - Preserve real platform differences. Share implementation only when an existing responsibility and consumer justify it.
 
 ## Workflow lifecycle

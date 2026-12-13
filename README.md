@@ -249,7 +249,9 @@ container log payload is printed.
 Cloud Download accepts required `urls` (one download link per line in the
 Portal) and `path` (existing destination directory), and `tool`
 (default aria2; choices aria2, PikPak and 115 Open). GitHub dispatch carries
-the string array as JSON. aria2 retains verified delivery and attempt-owned
+the string array as JSON. Both Tasks declare virtual path examples in
+`WORKFLOW_ACTION_INPUT_RULES` for empty-field placeholders only; these are
+not defaults or real storage names. aria2 retains verified delivery and attempt-owned
 staging cleanup. PikPak and 115 Open submit directly to a matching native
 storage, return after bounded confirmation of remote acceptance, and
 do not wait for completion, stage, copy, or remove provider files. A local
