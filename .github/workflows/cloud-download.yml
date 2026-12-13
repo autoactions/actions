@@ -30,6 +30,7 @@ on:
         options:
           - aria2
           - PikPak
+          - 115 Open
 
 env:
   WORKFLOW_ACTION_PUBLIC: "true"

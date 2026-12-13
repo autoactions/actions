@@ -248,12 +248,12 @@ container log payload is printed.
 
 The `cloud-download` Task exposes `urls` as a nonempty string array,
 `path` (an existing OpenList destination directory), and `tool`
-(`aria2` by default or `PikPak`). Workflow MCP encodes the array as a JSON
+(`aria2` by default, `PikPak`, or `115 Open`). Workflow MCP encodes the array as a JSON
 string for native GitHub workflow_dispatch. The native script retains its
 selected-tool URL and destination path validation. The explicit input rule
 changes the reviewed Action digest; coordinate execution-repository sync
 and the affected Published Plan and callers under mcp-workers#1307. Only the selected native tool is used;
-115 Open is not offered until its compatibility is verified.
+115 Open uses the configured 115 Open storage and the same verified staging/copy path as PikPak; provider availability is checked at execution. The initial production compatibility test is tracked under Spec #217.
 The shared digest-pinned OpenList aria2 image starts the integrated aria2
 daemon only for aria2 Tasks. The Task uses the existing database lock,
 signed Claim and result receipt, and never changes persistent tool settings.

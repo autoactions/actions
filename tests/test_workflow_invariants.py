@@ -630,7 +630,7 @@ class SessionWorkflowInvariants(unittest.TestCase):
         self.assertIn("if: always()", source[result:])
         self.assertIn("default: aria2", source)
         self.assertNotIn("115 Cloud", source)
-        self.assertNotIn("115 Open", source)
+        self.assertIn("          - 115 Open\n", source)
         self.assertNotIn("delete_source:", source)
         self.assertNotIn("source_path:", source)
         self.assertNotIn("destination_path:", source)

@@ -20,7 +20,8 @@ from openlist_api import (
 )
 
 TOOLS = {"aria2": {"http", "https", "ftp", "magnet"},
-         "PikPak": {"http", "https", "magnet"}}
+         "PikPak": {"http", "https", "magnet"},
+         "115 Open": {"http", "https", "magnet"}}
 TASK_ID = re.compile(r"[A-Za-z0-9_-]{1,256}")
 POLL_INTERVAL = 2
 CONTAINER_TEMP = PurePosixPath("/opt/openlist/data/temp/aria2")
@@ -384,13 +385,16 @@ def remove_owned(api, parent, name):
 def choose_source(api, destination, tool):
     storages = api.storages()
     mount, driver = storage_for_path(storages, destination)
-    if tool == "aria2" or driver == "pikpak":
+    if tool == "aria2":
+        return destination, mount
+    native_driver = {"PikPak": "pikpak", "115 Open": "115open"}[tool]
+    if driver == native_driver:
         return destination, mount
     candidates = [s["mount_path"] for s in storages
-                  if s.get("driver") == "PikPak" and not s.get("disabled")
+                  if s.get("driver") == tool and not s.get("disabled")
                   and s.get("status") == "work" and valid_path(s.get("mount_path"))]
     if len(candidates) != 1:
-        raise TransferError("storage_validation", "pikpak_source_unavailable_or_ambiguous")
+        raise TransferError("storage_validation", native_driver + "_source_unavailable_or_ambiguous")
     return candidates[0], candidates[0]
 
 
