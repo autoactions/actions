@@ -197,6 +197,33 @@ class RcloneArtifactStore:
             raise UploadError("DESTINATION_CONFLICT")
         return self._remote_fingerprint(directory + "/" + filename, aliases[0])
 
+    def list_members(self, destination, matches):
+        """Fingerprint selected direct members using one directory listing."""
+        remote, directory, _ = approved_target(destination + "/member")
+        if remote != self.remote:
+            raise UploadError("DESTINATION_UNVERIFIED")
+        rows = self._list(directory)
+        result = {}
+        for row in rows:
+            name = row["Path"]
+            if row["IsDir"] or not matches(name):
+                continue
+            if sum(r["Path"].casefold() == name.casefold() for r in rows) != 1:
+                raise UploadError("REMOTE_UNVERIFIED")
+            result[name] = self._remote_fingerprint(directory + "/" + name, row)
+        return result
+
+    def delete_verified(self, remote_path, expected):
+        """Check the exact object, delete once, then reconcile actual absence."""
+        if self.inspect(remote_path) != expected:
+            raise UploadError("RETENTION_STATE_CHANGED")
+        try:
+            self._run(["deletefile", remote_path])
+        except UploadError:
+            pass
+        if self.inspect(remote_path) is not None:
+            raise UploadError("RETENTION_DELETE_UNCONFIRMED")
+
     def _create(self, local_file, directory, filename):
         try:
             result = subprocess.run([sys.executable, str(Path(__file__).with_name("artifact_create.py")),

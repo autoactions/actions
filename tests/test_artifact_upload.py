@@ -41,6 +41,8 @@ class FakeRclone:
         self.fail_after_write = False
         self.fail_before_write = False
         self.fail_listing = False
+        self.fail_after_delete = False
+        self.fail_before_delete = False
         self.hashes = True
         self.concurrent_content = None
 
@@ -63,6 +65,11 @@ class FakeRclone:
                         row["Hashes"] = {"md5": hashlib.md5(content).hexdigest()}
                     rows.append(row)
             return subprocess.CompletedProcess(argv, 0, json.dumps(rows).encode())
+        if args[0] == "deletefile":
+            if self.fail_before_delete:
+                return subprocess.CompletedProcess(argv, 1)
+            del self.files[args[1].split(":", 1)[1]]
+            return subprocess.CompletedProcess(argv, int(self.fail_after_delete))
         if args[0] == "copyto":
             remote, target = args[1:]
             Path(target).write_bytes(self.files[remote.split(":", 1)[1]])
@@ -213,6 +220,41 @@ class ArtifactUploadTests(unittest.TestCase):
         with self.assertRaisesRegex(UploadError, "REMOTE_UNVERIFIED"):
             self.store.download_verified(target, self.root/"bad", {**expected, "md5":"0"*32})
         self.assertFalse((self.root/"bad").exists())
+
+    def test_list_members_filters_and_reads_missing_hash_once(self):
+        self.backend.files.update({"Backups/Notion/auto.gpg": b"archive",
+                                   "Backups/Notion/manual.gpg": b"manual"})
+        self.backend.hashes = False
+        self.assertEqual({"auto.gpg": {"size": 7, "md5": hashlib.md5(b"archive").hexdigest()}},
+                         self.store.list_members("koofr:Backups/Notion", lambda name: name.startswith("auto")))
+        self.assertEqual(["lsjson"], [c[0] for c in self.backend.calls])
+
+    def test_delete_unknown_is_reconciled_without_replay(self):
+        target = "koofr:Backups/Notion/archive.gpg"
+        path = target.split(":", 1)[1]
+        self.backend.files[path] = b"archive"
+        expected = self.store.inspect(target)
+        self.backend.fail_before_delete = True
+        with self.assertRaisesRegex(UploadError, "RETENTION_DELETE_UNCONFIRMED"):
+            self.store.delete_verified(target, expected)
+        self.assertEqual(b"archive", self.backend.files[path])
+        self.assertEqual(1, sum(c[0] == "deletefile" for c in self.backend.calls))
+        self.backend.fail_before_delete = False
+        self.backend.fail_after_delete = True
+        self.backend.calls.clear()
+        self.store.delete_verified(target, expected)
+        self.assertIsNone(self.store.inspect(target))
+        self.assertEqual(1, sum(c[0] == "deletefile" for c in self.backend.calls))
+
+    def test_delete_changed_member_does_not_write(self):
+        target = "koofr:Backups/Notion/archive.gpg"
+        path = target.split(":", 1)[1]
+        self.backend.files[path] = b"archive"
+        expected = self.store.inspect(target)
+        self.backend.files[path] = b"changed"
+        with self.assertRaisesRegex(UploadError, "RETENTION_STATE_CHANGED"):
+            self.store.delete_verified(target, expected)
+        self.assertNotIn("deletefile", [c[0] for c in self.backend.calls])
 
     def test_target_validation(self):
         self.assertEqual(("koofr", "Downloads/spec200", "archive.zip"),

@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/scripts"))
 import notion_export as export
 import notion_backup as backup
 from artifact_upload import UploadError
+from unittest.mock import patch
 
 DB = "a" * 32
 P1 = "b" * 32
@@ -24,16 +25,16 @@ ROOT = {"name": "Records", "id": DB, "databases": [DB],
 DEST = "koofr:Backups/Notion"
 
 
-def write_zip(path, missing=None, invalid_media=False, relation=P2):
+def write_zip(path, missing=None, invalid_media=False, relation=P2, second_title="Second"):
     rows = io.StringIO()
     writer = csv.writer(rows)
     writer.writerow(["Name", "Parent"])
-    writer.writerow(["First", "Second (" + relation + ".md)"])
+    writer.writerow(["First", "Second (Records/Second%20" + relation + ".md)"])
     writer.writerow(["Second", ""])
     members = {
         f"Records {DB}_all.csv": rows.getvalue(),
         f"Records/First {P1}.md": "# First\n\n![photo](First%20" + P1 + "/photo.png)\n",
-        f"Records/Second {P2}.md": "# Second",
+        f"Records/Second {P2}.md": "# " + second_title,
         f"Records/First {P1}/photo.png": b"invalid" if invalid_media else b"\x89PNG\r\n\x1a\nfixture",
     }
     if missing:
@@ -63,15 +64,77 @@ class NativeArchiveTests(unittest.TestCase):
         with self.assertRaisesRegex(export.BackupError, "EXPORT_DATABASE_ROWS_MISSING"):
             export.inspect_exports(self.root, [ROOT])
 
+    def test_wrong_record_with_same_count_is_rejected(self):
+        write_zip(self.path, second_title="Unrelated")
+        with self.assertRaisesRegex(export.BackupError, "EXPORT_DATABASE_ROW_IDENTITY_MISMATCH"):
+            export.inspect_exports(self.root, [ROOT])
+
     def test_missing_attachment_is_rejected(self):
         write_zip(self.path, missing=f"Records/First {P1}/photo.png")
         with self.assertRaisesRegex(export.BackupError, "EXPORT_ATTACHMENT_MISSING"):
             export.inspect_exports(self.root, [ROOT])
 
-    def test_wrong_media_signature_is_rejected(self):
+    def rewrite_member(self, name, change):
+        with zipfile.ZipFile(self.path) as archive:
+            members = {n: archive.read(n) for n in archive.namelist()}
+        members[name] = change(members[name])
+        with zipfile.ZipFile(self.path, "w") as archive:
+            for n, value in members.items():
+                archive.writestr(n, value)
+
+    def test_missing_csv_markdown_and_extensionless_attachment_is_rejected(self):
+        for filename in ("data.csv", "notes.md", "LICENSE"):
+            with self.subTest(filename=filename):
+                write_zip(self.path)
+                self.rewrite_member(f"Records/First {P1}.md", lambda body: body +
+                    f"\n[{filename}](First%20{P1}/{filename})\n".encode())
+                with self.assertRaisesRegex(export.BackupError, "EXPORT_ATTACHMENT_MISSING"):
+                    export.inspect_exports(self.root, [ROOT])
+
+    def test_present_attachments_without_media_extensions_are_counted(self):
+        write_zip(self.path)
+        with zipfile.ZipFile(self.path, "a") as archive:
+            for filename in ("data.csv", "notes.md", "LICENSE"):
+                archive.writestr(f"Records/First {P1}/{filename}", b"\xff\x00opaque")
+        self.rewrite_member(f"Records/First {P1}.md", lambda body: body + "".join(
+            f"\n[{filename}](First%20{P1}/{filename})" for filename in ("data.csv", "notes.md", "LICENSE")).encode())
+        result = export.inspect_exports(self.root, [ROOT])["Records"]
+        self.assertEqual(result["assets"], 4)
+        self.assertEqual(result["local_asset_references"], 4)
+
+    def test_existing_child_documents_are_not_counted_as_attachments(self):
+        write_zip(self.path)
+        self.rewrite_member(f"Records/First {P1}.md", lambda body: body +
+            f"\n[Second](Second%20{P2}.md)\n".encode())
+        result = export.inspect_exports(self.root, [ROOT])["Records"]
+        self.assertEqual(result["assets"], 1)
+        self.assertEqual(result["local_asset_references"], 1)
+
+    def test_code_examples_are_not_attachment_references(self):
+        write_zip(self.path)
+        self.rewrite_member(f"Records/First {P1}.md", lambda body: body +
+            b"\n```markdown\n[example](missing.png)\n```\nInline `[example](missing.jpg)`.\n")
+        result = export.inspect_exports(self.root, [ROOT])["Records"]
+        self.assertEqual(result["local_asset_references"], 1)
+
+    def test_csv_prose_is_not_a_relation(self):
+        write_zip(self.path)
+        self.rewrite_member(f"Records {DB}_all.csv", lambda body: body.replace(
+            b"Name,Parent", b"Name,Parent,Notes").replace(
+            b"First,Second (Records/Second%20" + P2.encode() + b".md)",
+            b"First,Second (Records/Second%20" + P2.encode() + b".md),Example (" + b"e"*32 + b".md) is text").replace(
+            b"Second,\r\n", b"Second,,\r\n"))
+        export.inspect_exports(self.root, [ROOT])
+
+    def test_native_attachment_bytes_are_preserved_without_signature_policy(self):
         write_zip(self.path, invalid_media=True)
-        with self.assertRaisesRegex(export.BackupError, "EXPORT_MEDIA_INVALID"):
-            export.inspect_exports(self.root, [ROOT])
+        self.assertEqual(export.inspect_exports(self.root, [ROOT])["Records"]["assets"], 1)
+
+    def test_native_multiple_relations_and_literal_filename(self):
+        self.assertEqual(export.relation_ids(
+            f"First (Records/First%20{P1}.md), Second (Records/Second%20{P2}.md)"), [P1, P2])
+        self.assertFalse(export.relation_ids(f"Example ({P1}.md)"))
+        self.assertFalse(export.relation_ids(f"Example (Records/First%20{P1}.md) is text"))
 
     def test_missing_relation_identity_is_rejected(self):
         write_zip(self.path, relation="e" * 32)
@@ -113,12 +176,11 @@ class MemoryStore:
     def __init__(self):
         self.objects = {}
         self.deletes = []
-        self.lose_delete_response = False
 
-    def _list(self, directory):
-        base = "koofr:" + directory + "/"
-        return [{"Path": key.removeprefix(base), "IsDir": False}
-                for key in self.objects if key.startswith(base)]
+    def list_members(self, destination, matches):
+        base = destination + "/"
+        return {key.removeprefix(base): self.inspect(key) for key in self.objects
+                if key.startswith(base) and matches(key.removeprefix(base))}
 
     def inspect(self, target):
         if target not in self.objects:
@@ -126,64 +188,101 @@ class MemoryStore:
         body = self.objects[target]
         return {"size": len(body), "md5": hashlib.md5(body, usedforsecurity=False).hexdigest()}
 
-    def download_verified(self, target, output, expected):
+    def delete_verified(self, target, expected):
         if self.inspect(target) != expected:
-            raise UploadError("REMOTE_UNVERIFIED")
-        output.write_bytes(self.objects[target])
-
-    def _run(self, args):
-        assert args[0] == "deletefile"
-        self.deletes.append(args[1])
-        del self.objects[args[1]]
-        if self.lose_delete_response:
-            raise UploadError("REMOTE_UNKNOWN")
+            raise UploadError("RETENTION_STATE_CHANGED")
+        self.deletes.append(target)
+        del self.objects[target]
 
 
 class RetentionTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
         self.store = MemoryStore()
         self.names = []
         self.legacy = DEST + "/notion-2026-12-13.tar.gpg"
         self.store.objects[self.legacy] = b"original owner backup"
         for i in range(1, 7):
-            name = f"notion-auto-202612{i:02}T080000Z-{i}-1.tar.gpg"
-            self.names.append(name)
-            target = DEST + "/" + name
             body = ("ciphertext-" + str(i)).encode()
-            self.store.objects[target] = body
-            self.store.objects[target + backup.MARKER_SUFFIX] = json.dumps(
-                {"archive": name, "bytes": len(body),
-                 "md5": hashlib.md5(body, usedforsecurity=False).hexdigest(),
-                 "sha256": hashlib.sha256(body).hexdigest()}).encode()
+            md5 = hashlib.md5(body, usedforsecurity=False).hexdigest()
+            name = f"notion-auto-202612{i:02}T080000Z-{i}-1-{md5}.tar.gpg"
+            self.names.append(name)
+            self.store.objects[DEST + "/" + name] = body
 
-    def test_keep_four_and_never_remove_manual_or_unverified_file(self):
-        extra = DEST + "/notion-auto-20261201T090000Z-9-1.tar.gpg"
+    def test_keep_two_and_never_remove_manual_or_unverified_file(self):
+        extra = DEST + "/notion-auto-20261201T090000Z-9-1-" + "a"*32 + ".tar.gpg"
         self.store.objects[extra] = b"unverified"
-        self.store.lose_delete_response = True
-        self.assertEqual(backup.prune(self.store, DEST, self.root, self.names[-1]), 4)
+        self.assertEqual(backup.prune(self.store, DEST, self.names[-1]), (2, 1))
         self.assertIn(self.legacy, self.store.objects)
         self.assertIn(extra, self.store.objects)
-        for name in self.names[-4:]:
-            self.assertIn(DEST + "/" + name, self.store.objects)
-            self.assertIn(DEST + "/" + name + backup.MARKER_SUFFIX, self.store.objects)
-        self.assertEqual(len(self.store.deletes), 4)
+        self.assertEqual(set(self.store.deletes), {DEST + "/" + n for n in self.names[:-2]})
+        self.assertTrue(all(DEST + "/" + n in self.store.objects for n in self.names[-2:]))
 
-    def test_changed_retained_object_stops_all_deletions(self):
-        self.store.objects[DEST + "/" + self.names[-2]] = b"changed"
-        with self.assertRaisesRegex(export.BackupError, "RETENTION_ARCHIVE_UNVERIFIED"):
-            backup.prune(self.store, DEST, self.root, self.names[-1])
+    def test_corrupt_history_is_reported_after_verified_current(self):
+        bad = DEST + "/" + self.names[-2]
+        self.store.objects[bad] = b"changed"
+        self.assertEqual(backup.prune(self.store, DEST, self.names[-1]), (2, 1))
+        self.assertIn(bad, self.store.objects)
+        self.assertIn(DEST + "/" + self.names[-1], self.store.objects)
+
+    def test_publish_reports_verified_new_backup_and_corrupt_history(self):
+        from artifact_upload import fingerprint
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cipher = root / "notion.tar.gpg"
+            cipher.write_bytes(b"new verified ciphertext")
+            self.store.objects[DEST + "/" + self.names[-1]] = b"changed"
+            def upload(source, target):
+                self.store.objects[target] = source.read_bytes()
+            def readback(target, output, expected):
+                self.assertEqual(self.store.inspect(target), expected)
+                output.write_bytes(self.store.objects[target])
+            self.store.upload = upload
+            self.store.download_verified = readback
+            env = {"RUNNER_TEMP": tmp, "GITHUB_RUN_ID": "9",
+                   "GITHUB_RUN_ATTEMPT": "1", "NOTION_BACKUP_PASSWORD": "fixture",
+                   "RCLONE_CONFIG_CONTENT": "fixture"}
+            with patch.dict("os.environ", env), patch.object(backup, "task_root", return_value=root), \
+                 patch.object(backup, "config", return_value={"destination": DEST}), \
+                 patch.object(backup, "encrypt", return_value=cipher), \
+                 patch("artifact_upload.RcloneArtifactStore", return_value=self.store):
+                with self.assertRaisesRegex(export.BackupError, "RETENTION_HISTORY_INVALID"):
+                    backup.publish()
+                result = json.loads(backup.result_path().read_text())
+            self.assertEqual(result["status"], "failed")
+            self.assertEqual(result["stage"], "retention")
+            self.assertEqual(result["reason"], "RETENTION_HISTORY_INVALID")
+            self.assertTrue(result["backup_verified"])
+            self.assertEqual(result["retained"], 2)
+            self.assertEqual(result["sha256"], hashlib.sha256(cipher.read_bytes()).hexdigest())
+            self.assertIn("1 historical", result["summary"])
+            self.assertEqual(self.store.inspect(DEST + "/" + result["archive"]), fingerprint(cipher))
+            self.assertIn(DEST + "/" + self.names[-1], self.store.objects)
+
+    def test_corrupt_current_stops_all_deletions(self):
+        self.store.objects[DEST + "/" + self.names[-1]] = b"changed"
+        with self.assertRaisesRegex(export.BackupError, "RETENTION_CURRENT_ARCHIVE_UNVERIFIED"):
+            backup.prune(self.store, DEST, self.names[-1])
         self.assertEqual(self.store.deletes, [])
 
-    def test_absent_old_archive_recovers_orphan_marker(self):
-        del self.store.objects[DEST + "/" + self.names[0]]
-        self.assertEqual(backup.prune(self.store, DEST, self.root, self.names[-1]), 4)
-        self.assertNotIn(DEST + "/" + self.names[0] + backup.MARKER_SUFFIX, self.store.objects)
-        self.assertIn(self.legacy, self.store.objects)
+    def test_fewer_than_two_valid_members_no_delete(self):
+        for name in self.names[:-1]:
+            self.store.objects[DEST + "/" + name] = b"changed"
+        self.assertEqual(backup.prune(self.store, DEST, self.names[-1]), (1, 5))
+        self.assertEqual(self.store.deletes, [])
 
-@unittest.skipUnless(shutil.which("gpg"), "GnuPG unavailable")
+    def test_retained_member_changed_after_listing_stops_deletion(self):
+        original = self.store.list_members
+        def changed(*args):
+            result = original(*args)
+            self.store.objects[DEST + "/" + self.names[-2]] = b"changed"
+            return result
+        self.store.list_members = changed
+        with self.assertRaisesRegex(export.BackupError, "RETENTION_STATE_CHANGED"):
+            backup.prune(self.store, DEST, self.names[-1])
+        self.assertEqual(self.store.deletes, [])
+
+
+@unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("gpg"), "Linux GnuPG required")
 class EncryptionTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -194,29 +293,28 @@ class EncryptionTests(unittest.TestCase):
         self.addCleanup(lambda: subprocess.run(
             ["gpgconf", "--homedir", str(self.owner), "--kill", "gpg-agent"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False))
-        self.gpg("--quick-generate-key", "Backup Fixture <backup@example.invalid>",
-                 "default", "default", "1d")
-        self.public = self.gpg("--armor", "--export").decode()
 
-    def gpg(self, *args):
+    def gpg(self, password, *args):
         return subprocess.run(["gpg", "--homedir", str(self.owner), "--batch",
-                               "--pinentry-mode", "loopback", "--passphrase", "", *args],
+                               "--pinentry-mode", "loopback", "--no-symkey-cache",
+                               "--passphrase-fd", "0", *args],
+                              input=(password + "\n").encode(),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               check=True, timeout=60).stdout
 
-    def test_standard_gpg_round_trip_independent_owner_key(self):
+    def test_standard_gpg_round_trip_and_wrong_password(self):
         original = b"independent restore fixture"
         (self.root / "notion.tar").write_bytes(original)
-        cipher = backup.encrypt(self.root, self.public)
+        cipher = backup.encrypt(self.root, "fixture password")
         self.assertNotEqual(cipher.read_bytes(), original)
-        self.assertEqual(self.gpg("--decrypt", str(cipher)), original)
+        self.assertEqual(self.gpg("fixture password", "--decrypt", str(cipher)), original)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.gpg("wrong password", "--decrypt", str(cipher))
+        self.assertFalse((self.root / "recovered.tar").exists())
 
-    def test_runner_rejects_private_key(self):
-        (self.root / "notion.tar").write_bytes(b"fixture")
-        secret = self.gpg("--armor", "--export-secret-keys").decode()
-        with self.assertRaisesRegex(export.BackupError, "BACKUP_PRIVATE_KEY_NOT_ALLOWED"):
-            backup.encrypt(self.root, secret)
-        self.assertFalse((self.root / "notion.tar.gpg").exists())
+    def test_missing_password_rejected(self):
+        with self.assertRaisesRegex(export.BackupError, "BACKUP_PASSWORD_INVALID"):
+            backup.encrypt(self.root, "")
 
 
 class WorkflowBoundaryTests(unittest.TestCase):

@@ -1,5 +1,6 @@
 """Export Owner-configured Notion roots through the native Chrome UI."""
 import csv
+from collections import Counter
 import hashlib
 import io
 import json
@@ -14,10 +15,56 @@ import zipfile
 ID = re.compile(r"[a-f0-9]{32}")
 PAGE = re.compile(r"([a-f0-9]{32})\.md$")
 DATABASE = re.compile(r"([a-f0-9]{32})_all\.csv$")
-LOCAL_REFERENCE = re.compile(r"\]\(([^)\r\n]+)\)")
-RELATION = re.compile(r"([a-f0-9]{32})\.(?:md|csv)(?![a-z])")
-SIGNATURES = {".png": b"\x89PNG\r\n\x1a\n", ".jpg": b"\xff\xd8\xff",
-              ".jpeg": b"\xff\xd8\xff", ".pdf": b"%PDF-"}
+# Notion's native local links are inline Markdown destinations; code examples
+# are literal content. Its relation cells serialize complete title/path pairs.
+LOCAL_REFERENCE = re.compile(r"(?<!\\)\[[^\]\r\n]*\]\(([^)\r\n]+)\)")
+FENCE = re.compile(r"^[ \t]*(?:>[ \t]*)*(`{3,}|~{3,})(.*)$")
+INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
+RELATION = re.compile(r" \(([^()\r\n]+)\)(?=,\s*|$)")
+NATIVE_DOCUMENT = re.compile(r"([a-f0-9]{32})(?:_all)?\.(?:md|csv)$")
+
+
+def local_path(link):
+    url = urlsplit(link.strip().strip("<>"))
+    if url.scheme or url.netloc or not url.path:
+        return None
+    return unquote(url.path).replace("\\ ", " ")
+
+
+def markdown_links(body):
+    fence = None
+    for line in body.splitlines():
+        marker = FENCE.match(line)
+        if fence:
+            if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip():
+                fence = None
+            continue
+        if marker:
+            fence = marker[1]
+            continue
+        yield from LOCAL_REFERENCE.findall(INLINE_CODE.sub("", line))
+
+
+def relation_ids(value):
+    """Recognize the observed native title (relative/path-ID.md) cell form."""
+    value = value.strip()
+    matches = list(RELATION.finditer(value))
+    if not matches or matches[-1].end() != len(value):
+        return ()
+    ids, end = [], 0
+    for match in matches:
+        title = value[end:match.start()].strip()
+        if end:
+            if not title.startswith(","):
+                return ()
+            title = title[1:].strip()
+        path = local_path(match[1])
+        native = NATIVE_DOCUMENT.search(path) if path else None
+        if not title or not native or "/" not in path:
+            return ()
+        ids.append(native[1])
+        end = match.end()
+    return ids
 
 
 class BackupError(ValueError):
@@ -62,15 +109,17 @@ def configuration(raw):
 
 
 def export_one(context, root, target, timeout=240_000):
+    from playwright.sync_api import expect
     page = context.new_page()
     try:
         url = "https://app.notion.com/p/" + root["id"]
         if "view" in root:
             url += "?v=" + root["view"]["id"]
         page.goto(url, wait_until="domcontentloaded", timeout=60_000)
-        page.get_by_role("heading", name=root["name"], exact=True).wait_for(timeout=60_000)
+        page.get_by_role("button", name="操作", exact=True).wait_for(timeout=60_000)
         current = urlsplit(page.url)
-        if current.hostname != "app.notion.com" or root["id"] not in current.path:
+        slug = current.path.rstrip("/").rsplit("/", 1)[-1]
+        if current.hostname != "app.notion.com" or not re.search(r"(?:^|-)" + root["id"] + "$", slug):
             raise BackupError("NOTION_TARGET_UNVERIFIED")
         if "view" in root:
             if parse_qs(current.query).get("v") != [root["view"]["id"]]:
@@ -92,14 +141,20 @@ def export_one(context, root, target, timeout=240_000):
         for setting in ("Markdown 和 CSV", "当前视图", "所有内容"):
             if not dialog.get_by_role("button", name=setting, exact=True).is_visible():
                 raise BackupError("NOTION_EXPORT_SETTINGS_CHANGED")
-        switches = dialog.get_by_role("switch")
-        if switches.count() != 2:
-            raise BackupError("NOTION_EXPORT_SETTINGS_CHANGED")
-        for n in range(2):
-            if not switches.nth(n).is_checked():
-                switches.nth(n).check()
-        if not all(switches.nth(n).is_checked() for n in range(2)):
-            raise BackupError("NOTION_EXPORT_SETTINGS_CHANGED")
+        for name in ("包含子页面", "为子页面创建文件夹"):
+            switch = dialog.get_by_role("switch", name=name, exact=True)
+            if switch.count() == 0:
+                # The native UI exposes a text label next to an unnamed switch.
+                # Resolve the observed row by its text, never by ordinal position.
+                switch = dialog.get_by_text(name, exact=True).locator("..").get_by_role("switch")
+            if switch.count() != 1:
+                raise BackupError("NOTION_EXPORT_SETTINGS_CHANGED")
+            if not switch.is_checked():
+                switch.click()
+            try:
+                expect(switch).to_be_checked(timeout=5000)
+            except AssertionError:
+                raise BackupError("NOTION_EXPORT_SETTINGS_CHANGED") from None
         # One submission only. A missing download is not permission to resubmit.
         with page.expect_download(timeout=timeout) as event:
             dialog.get_by_role("button", name="导出", exact=True).click()
@@ -128,20 +183,15 @@ def inspect_zip(path, root):
             pages = {m[1] for n in names if (m := PAGE.search(n))}
             databases = {}
             refs = set()
-            media = 0
+            documents = set()
+            assets = set()
             links = 0
             for name in sorted(names):
                 p = PurePosixPath(name)
                 if name.endswith("/"):
                     continue
-                suffix = p.suffix.lower()
-                if suffix in SIGNATURES:
-                    with archive.open(name) as stream:
-                        magic = SIGNATURES[suffix]
-                        if not stream.read(len(magic)).startswith(magic):
-                            raise BackupError("EXPORT_MEDIA_INVALID")
-                if suffix not in (".md", ".csv"):
-                    media += 1
+                if not NATIVE_DOCUMENT.search(name):
+                    assets.add(name)
                 if (match := DATABASE.search(name)):
                     db = match[1]
                     if db in databases:
@@ -154,39 +204,60 @@ def inspect_zip(path, root):
                     stem = p.name.removesuffix("_all.csv")
                     short = stem.removesuffix(db).rstrip()
                     folders = {p.parent / short, p.parent / stem}
-                    row_ids = [m[1] for n in names
-                               if (m := PAGE.search(n)) and PurePosixPath(n).parent in folders]
+                    row_files = [(m[1], n) for n in names
+                                 if (m := PAGE.search(n)) and PurePosixPath(n).parent in folders]
+                    row_ids = [page_id for page_id, _ in row_files]
                     if len(row_ids) != len(rows) or len(set(row_ids)) != len(rows):
                         raise BackupError("EXPORT_DATABASE_ROWS_MISSING")
+                    if not reader.fieldnames:
+                        raise BackupError("EXPORT_DATABASE_INVALID")
+                    titles = []
+                    for _, row_file in row_files:
+                        first = archive.read(row_file).decode("utf-8-sig").splitlines()
+                        if not first or not first[0].startswith("# "):
+                            raise BackupError("EXPORT_DATABASE_ROW_IDENTITY_MISMATCH")
+                        titles.append(first[0][2:])
+                    if Counter(titles) != Counter(row.get(reader.fieldnames[0]) for row in rows):
+                        raise BackupError("EXPORT_DATABASE_ROW_IDENTITY_MISMATCH")
                     databases[db] = {"rows": len(rows), "columns": reader.fieldnames or [],
                                      "page_ids": sorted(row_ids)}
                     for row in rows:
                         for value in row.values():
                             if isinstance(value, str):
-                                refs.update(RELATION.findall(value))
-                if suffix == ".md":
+                                refs.update(relation_ids(value))
+                if (page := PAGE.search(name)):
                     body = archive.read(name).decode("utf-8-sig")
-                    for link in LOCAL_REFERENCE.findall(body):
-                        u = urlsplit(link.strip().strip("<>"))
-                        if u.scheme or u.netloc or not u.path:
+                    for link in markdown_links(body):
+                        decoded = local_path(link)
+                        if not decoded:
                             continue
-                        decoded = unquote(u.path).replace("\\ ", " ")
-                        ext = PurePosixPath(decoded).suffix.lower()
-                        if not ext or ext in (".md", ".csv"):
+                        target = posixpath.normpath(posixpath.join(str(p.parent), decoded))
+                        native = NATIVE_DOCUMENT.search(decoded)
+                        # Native page/database links carry a stable identity, and
+                        # may refer to another one of the exported scopes.
+                        # A file in this page's attachment folder is still an
+                        # attachment even if its name happens to end in an ID.
+                        folders = {p.stem, p.stem.removesuffix(page[1]).rstrip()}
+                        own_folder = PurePosixPath(decoded).parts[0] in folders
+                        if native and target in names:
+                            continue
+                        if native and not own_folder:
+                            documents.add(native[1])
                             continue
                         links += 1
-                        if posixpath.normpath(posixpath.join(str(p.parent), decoded)) not in names:
+                        if target not in names or target.endswith("/"):
                             raise BackupError("EXPORT_ATTACHMENT_MISSING")
+                        assets.add(target)
             if (root["id"] not in pages and root["id"] not in databases
                     or not set(root["databases"]) <= set(databases)):
                 raise BackupError("EXPORT_SCOPE_MISSING")
             result = {"markdown": sum(n.endswith(".md") for n in names),
                       "csv": sum(n.endswith(".csv") for n in names),
-                      "assets": media, "local_asset_references": links,
+                      "assets": len(assets), "local_asset_references": links,
                       "databases": databases, "bytes": Path(path).stat().st_size}
             with Path(path).open("rb") as stream:
                 result["sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
-            return result, pages, refs
+            return result, pages, refs | documents
     except BackupError:
         raise
     except (OSError, ValueError, UnicodeError, zipfile.BadZipFile, RuntimeError):

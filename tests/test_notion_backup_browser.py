@@ -29,9 +29,15 @@ class NativeBrowserTests(unittest.TestCase):
                                                headless=True)
         self.addCleanup(self.browser.close)
 
-    def context(self, nested=False, selected=True, format_name="Markdown 和 CSV"):
+    def context(self, nested=False, selected=True, format_name="Markdown 和 CSV", download=True, rename=False, unnamed=False, slug=False):
+        sub_label = 'Different control' if rename else '包含子页面'
+        if unnamed:
+            switches = f'<div><div>{sub_label}</div><input type="checkbox" id="sub" role="switch"></div><div><div>为子页面创建文件夹</div><input type="checkbox" id="folders" role="switch" checked disabled></div>'
+        else:
+            switches = f'<label>{sub_label}<input type="checkbox" id="sub" role="switch"></label><label>为子页面创建文件夹<input type="checkbox" id="folders" role="switch" checked disabled></label>'
+        slug_url = '/p/workspace/Actual-page-' + ROOT['id'] + '?v=' + ROOT['view']['id'] if slug else ''
         html = f"""<!doctype html><html><head><meta charset="utf-8"></head>
-        <body><h1>Records</h1><div role="tab" aria-selected="{str(selected).lower()}">All records</div>
+        <body><h1>Actual page title</h1><div role="tab" aria-selected="{str(selected).lower()}">All records</div>
         <button id="actions">操作</button>
         <div id="menu" role="listbox" hidden>
           <div role="option" id="choice">{'更多' if nested else '导出'}</div>
@@ -39,11 +45,11 @@ class NativeBrowserTests(unittest.TestCase):
         <div id="submenu" role="menu" hidden><div role="menuitem" id="subchoice">导出</div></div>
         <div id="dialog" role="dialog" aria-label="导出" hidden>
           <button>{format_name}</button><button>当前视图</button><button>所有内容</button>
-          <label>包含子页面<input type="checkbox" id="sub" role="switch"></label>
-          <label>为子页面创建文件夹<input type="checkbox" id="folders" role="switch" checked disabled></label>
+          {switches}
           <button id="submit">导出</button>
         </div>
         <script>
+        if ({str(slug).lower()}) history.replaceState(null, '', '{slug_url}');
         const get = id => document.getElementById(id);
         get('actions').onclick = () => setTimeout(() => get('menu').hidden=false, 150);
         function open() {{ get('menu').hidden=true; get('submenu').hidden=true; get('dialog').hidden=false; }}
@@ -51,7 +57,7 @@ class NativeBrowserTests(unittest.TestCase):
         get('subchoice').onclick = open;
         get('sub').onchange = () => get('folders').disabled=!get('sub').checked;
         get('submit').onclick = () => {{
-            if (!get('sub').checked || !get('folders').checked) return;
+            if (!{str(download).lower()} || !get('sub').checked || !get('folders').checked) return;
             const bytes = Uint8Array.from(atob('{base64.b64encode(self.expected).decode()}'), c=>c.charCodeAt(0));
             setTimeout(() => {{
                 const a=document.createElement('a'); a.download='fixture.zip';
@@ -74,7 +80,7 @@ class NativeBrowserTests(unittest.TestCase):
         for nested in (False, True):
             with self.subTest(nested=nested):
                 dest = self.folder / ("nested.zip" if nested else "direct.zip")
-                export.export_one(self.context(nested), ROOT, dest, timeout=5000)
+                export.export_one(self.context(nested, unnamed=nested, slug=nested), ROOT, dest, timeout=5000)
                 self.assertEqual(dest.read_bytes(), self.expected)
 
     def test_wrong_selected_view_and_export_format_refused(self):
@@ -83,4 +89,14 @@ class NativeBrowserTests(unittest.TestCase):
             export.export_one(self.context(selected=False), ROOT, dest, timeout=1000)
         with self.assertRaisesRegex(export.BackupError, "NOTION_EXPORT_SETTINGS_CHANGED"):
             export.export_one(self.context(format_name="HTML"), ROOT, dest, timeout=1000)
+        self.assertFalse(dest.exists())
+
+
+    def test_changed_switch_and_missing_download_do_not_publish(self):
+        from playwright.sync_api import TimeoutError
+        dest = self.folder / "not-written.zip"
+        with self.assertRaisesRegex(export.BackupError, "NOTION_EXPORT_SETTINGS_CHANGED"):
+            export.export_one(self.context(rename=True), ROOT, dest, timeout=1000)
+        with self.assertRaises(TimeoutError):
+            export.export_one(self.context(download=False), ROOT, dest, timeout=500)
         self.assertFalse(dest.exists())

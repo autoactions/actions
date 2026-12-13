@@ -97,31 +97,39 @@ Chinese labels. Unknown menu or export settings fail rather than exporting
 a different format or view. No private Notion export endpoint or API token
 is used.
 
-`NOTION_BACKUP_PUBLIC_KEY` is an ASCII-armored GnuPG **public** key repository
-Variable; keep its private key and recovery material independently with the
-Owner. Never provision a private key on the Runner. Reuse `SESSION_CACHE_KEY`
-(with the existing legacy compatibility) and `RCLONE_CONFIG`. Browser
-collection has no rclone or encryption-key credentials; cloud publication
-starts after Chrome closes. Original native ZIPs, a manifest and offline
-reading instructions are packaged as a standard TAR encrypted by GPG.
-The manifest preserves database columns, page IDs, counts and archive hashes,
-not the complete native Schema, views or editing history.
+Set the repository Secret `NOTION_BACKUP_PASSWORD` to a strong independently
+retained recovery password. Reuse `SESSION_CACHE_KEY` (with the existing
+legacy compatibility) and `RCLONE_CONFIG`. The browser receives neither the
+backup password nor rclone credentials. After Chrome closes, the original
+native ZIPs, manifest and offline reading instructions are packaged as a
+standard TAR and encrypted using GPG symmetric AES256. Decrypt and compare
+the TAR SHA-256 before upload. The manifest preserves database columns,
+page IDs, counts and archive hashes, not the complete native Schema,
+views or editing history. Independently recover by running
+`gpg --output notion.tar --decrypt ARCHIVE.tar.gpg` and extracting the TAR;
+enter the password through GPG's prompt. Retain old passwords until the
+corresponding backups are retired.
 
 The Task verifies ZIP structure and local references, uses the existing
 create-only Koofr upload and downloads the ciphertext to compare SHA-256.
-A small verification receipt beside each automatic archive distinguishes
-validated objects from interrupted uploads. Retention removes only
-verified automatic snapshots beyond the newest four, after rechecking the
-retained objects. Unverified and legacy/manual archives are never pruned.
-An uncertain upload, receipt or deletion is reconciled against actual remote
-state; do not blindly rerun an uncertain effect. The signed result includes
-the verified ciphertext identity for recovery.
+Automatic archive names contain the UTC creation time, Run identity and
+ciphertext MD5; remote content must match the fingerprint before it counts
+toward retention. After confirming the new archive and the newest two valid
+automatic archives, remove only older valid automatic archives. Never prune
+manual archives or unmatched objects. Uncertain upload or deletion is
+reconciled against actual remote state; do not blindly rerun an uncertain
+effect. The signed result distinguishes verified backup bytes from incomplete
+retention. A historical automatic archive with a mismatched checksum is kept,
+excluded from the valid count and reported as a retention failure even when
+the new backup is verified. Do not rerun the backup merely for that warning.
+No external verification marker is needed.
 
-Before enabling the Workflow schedule, verify the newly saved Profile on an
-independent Runner, complete a real export and compare its scope to the
-online source, decrypt one uploaded archive with the Owner's independently
-held key, and verify that the normal Session login remains usable. Do not
-treat successful source CI as that acceptance.
+Before enabling the weekly Workflow schedule, verify the newly saved Profile
+on an independent Runner, complete a real export and compare its scope to the
+online source, decrypt an uploaded archive using the Owner's independently
+held password, and verify that the fixed Session login remains usable.
+Do not treat source CI as that acceptance. If the cache or authentication
+expires, repair through the existing normal Session login and save path.
 
 ### Cloudflare Action Provider
 

@@ -9,7 +9,6 @@ import shutil
 import subprocess
 import sys
 import tarfile
-import tempfile
 import uuid
 
 import notion_export as export
@@ -37,6 +36,10 @@ def receipt(status, stage, summary, **extra):
 
 def config():
     return export.configuration(os.environ["NOTION_BACKUP_CONFIG"])
+
+
+def initialize():
+    receipt("failed", "dependencies", "Backup dependencies not prepared")
 
 
 def prepare():
@@ -134,112 +137,64 @@ def package(root, cfg, manifest):
     return metadata
 
 
-def encrypt(root, public_key):
-    """Use one Owner-provisioned public key; no decryption key on the Runner."""
-    if not public_key.strip():
-        raise BackupError("BACKUP_PUBLIC_KEY_MISSING")
-    home = root / "gnupg"
-    home.mkdir(mode=0o700)
-    key_file = home / "recipient.asc"
-    key_file.write_text(public_key, encoding="utf-8")
-    key_file.chmod(0o600)
-    def gpg(*args):
-        result = subprocess.run(["gpg", "--homedir", str(home), "--batch", *args],
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, check=True, timeout=120)
-        return result.stdout.decode("utf-8", "replace")
-    gpg("--import", str(key_file))
-    if any(line.startswith("sec:") for line in gpg("--with-colons", "--list-secret-keys").splitlines()):
-        raise BackupError("BACKUP_PRIVATE_KEY_NOT_ALLOWED")
-    records = gpg("--with-colons", "--fingerprint", "--list-keys").splitlines()
-    primary = [i for i, line in enumerate(records) if line.startswith("pub:")]
-    if len(primary) != 1:
-        raise BackupError("BACKUP_RECIPIENT_INVALID")
-    fingerprint = records[primary[0] + 1].split(":")[9]
-    if not re.fullmatch(r"[A-F0-9]{40,64}", fingerprint):
-        raise BackupError("BACKUP_RECIPIENT_INVALID")
-    target = root / "notion.tar.gpg"
-    gpg("--trust-model", "always", "--recipient", fingerprint,
-        "--output", str(target), "--encrypt", str(root / "notion.tar"))
-    if not target.is_file() or not target.stat().st_size:
-        raise BackupError("BACKUP_ENCRYPTION_UNVERIFIED")
-    return target
-
-
-AUTO_NAME = re.compile(r"notion-auto-[0-9]{8}T[0-9]{6}Z-[0-9]+-[0-9]+\.tar\.gpg")
-MARKER_SUFFIX = ".verified.json"
-
-
 def digest(path):
     with Path(path).open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def remove_member(store, target, expected):
-    from artifact_upload import UploadError
-    if store.inspect(target) != expected:
-        raise BackupError("RETENTION_STATE_CHANGED")
+def encrypt(root, password):
+    """Use standard symmetric GPG and verify a fresh decryption before upload."""
+    if not password or any(c in password for c in "\r\n\x00"):
+        raise BackupError("BACKUP_PASSWORD_INVALID")
+    home = root / "gnupg"
+    home.mkdir(mode=0o700)
+    source = root / "notion.tar"
+    target = root / "notion.tar.gpg"
+    recovered = root / "recovered.tar"
+    def gpg(*args):
+        subprocess.run(["gpg", "--homedir", str(home), "--batch",
+                        "--pinentry-mode", "loopback", "--no-symkey-cache",
+                        "--passphrase-fd", "0", *args],
+                       input=(password + "\n").encode(), stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, check=True, timeout=600)
     try:
-        store._run(["deletefile", target])
-    except UploadError:
-        # A lost delete response does not prove the object still exists.
-        pass
-    if store.inspect(target) is not None:
-        raise BackupError("RETENTION_DELETE_UNCONFIRMED")
+        gpg("--cipher-algo", "AES256", "--output", str(target), "--symmetric", str(source))
+        gpg("--output", str(recovered), "--decrypt", str(target))
+        if digest(recovered) != digest(source):
+            raise BackupError("BACKUP_ENCRYPTION_UNVERIFIED")
+        return target
+    finally:
+        recovered.unlink(missing_ok=True)
+        subprocess.run(["gpgconf", "--homedir", str(home), "--kill", "gpg-agent"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
 
-def prune(store, destination, work, current_name):
-    """Keep four verified automatic snapshots; never touch legacy/manual files."""
-    directory = destination.split(":", 1)[1]
-    listing = store._list(directory)
-    valid, orphans = [], []
-    with tempfile.TemporaryDirectory(dir=work) as scratch:
-        for row in listing:
-            name = row["Path"]
-            if (row["IsDir"] or not name.endswith(MARKER_SUFFIX)
-                    or not AUTO_NAME.fullmatch(name.removesuffix(MARKER_SUFFIX))):
-                continue
-            marker = destination + "/" + name
-            mark = store.inspect(marker)
-            if not mark or not 0 < mark["size"] <= 4096:
-                raise BackupError("RETENTION_MARKER_UNVERIFIED")
-            local = Path(scratch) / name
-            store.download_verified(marker, local, mark)
-            try:
-                record = json.loads(local.read_text())
-                archive = name.removesuffix(MARKER_SUFFIX)
-                if (record["archive"] != archive
-                        or type(record["bytes"]) is not int or record["bytes"] <= 0
-                        or not re.fullmatch(r"[a-f0-9]{32}", record["md5"])
-                        or not re.fullmatch(r"[a-f0-9]{64}", record["sha256"])):
-                    raise ValueError()
-            except (KeyError, TypeError, ValueError):
-                raise BackupError("RETENTION_MARKER_INVALID") from None
-            expected = {"size": record["bytes"], "md5": record["md5"]}
-            target = destination + "/" + archive
-            actual = store.inspect(target)
-            if actual is None:
-                orphans.append((target, marker, mark))
-                continue
-            if actual != expected:
-                raise BackupError("RETENTION_ARCHIVE_UNVERIFIED")
-            valid.append((archive, target, expected, marker, mark))
-    valid.sort(key=lambda row: row[0], reverse=True)
-    if current_name not in {row[0] for row in valid[:4]}:
+AUTO_NAME = re.compile(r"notion-auto-[0-9]{8}T[0-9]{6}Z-[0-9]+-[0-9]+-([a-f0-9]{32})\.tar\.gpg")
+
+
+def prune(store, destination, current_name):
+    """Keep the newest two content-verified automatic archives."""
+    members = store.list_members(destination, AUTO_NAME.fullmatch)
+    valid = []
+    invalid = 0
+    for name, actual in members.items():
+        match = AUTO_NAME.fullmatch(name)
+        if match and actual["size"] > 0 and actual["md5"] == match[1]:
+            valid.append((name, actual))
+        else:
+            invalid += 1
+    valid.sort(reverse=True)
+    retained = valid[:2]
+    if current_name not in {name for name, _ in retained}:
         raise BackupError("RETENTION_CURRENT_ARCHIVE_UNVERIFIED")
-    # Confirm the retained set before any removal. Task concurrency serializes
-    # our own writers; unrelated objects are never selected by the name rule.
-    for _, target, expected, marker, mark in valid[:4]:
-        if store.inspect(target) != expected or store.inspect(marker) != mark:
+    if len(retained) < 2:
+        return len(retained), invalid
+    for name, expected in retained:
+        if store.inspect(destination + "/" + name) != expected:
             raise BackupError("RETENTION_STATE_CHANGED")
-    for target, marker, mark in orphans:
-        if store.inspect(target) is not None:
-            raise BackupError("RETENTION_STATE_CHANGED")
-        remove_member(store, marker, mark)
-    for _, target, expected, marker, mark in valid[4:]:
-        remove_member(store, target, expected)
-        remove_member(store, marker, mark)
-    return min(len(valid), 4)
+    for name, expected in valid[2:]:
+        store.delete_verified(destination + "/" + name, expected)
+    return len(retained), invalid
 
 
 def publish():
@@ -248,10 +203,9 @@ def publish():
     root = task_root()
     cfg = config()
     receipt("failed", "encrypt", "Archive encryption not completed")
-    target = encrypt(root, os.environ.pop("NOTION_BACKUP_PUBLIC_KEY", ""))
+    target = encrypt(root, os.environ.pop("NOTION_BACKUP_PASSWORD", ""))
     receipt("failed", "publish_prepare", "Backup destination not prepared")
     content = os.environ.pop("RCLONE_CONFIG_CONTENT", "")
-    session_rclone.install()
     binary, _ = session_rclone.paths()
     if not content:
         raise BackupError("RCLONE_CONFIG_MISSING")
@@ -262,12 +216,12 @@ def publish():
     remote = destination.split(":", 1)[0]
     store = RcloneArtifactStore(str(binary), rc, remote)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    expected = fingerprint(target)
     name = ("notion-auto-" + stamp + "-" + os.environ["GITHUB_RUN_ID"]
-            + "-" + os.environ["GITHUB_RUN_ATTEMPT"] + ".tar.gpg")
+            + "-" + os.environ["GITHUB_RUN_ATTEMPT"] + "-" + expected["md5"] + ".tar.gpg")
     if not AUTO_NAME.fullmatch(name):
         raise BackupError("BACKUP_NAME_INVALID")
     remote_path = destination + "/" + name
-    expected = fingerprint(target)
     sha256 = digest(target)
     evidence = {"archive": name, "bytes": expected["size"],
                 "sha256": sha256, "md5": expected["md5"]}
@@ -279,17 +233,16 @@ def publish():
         if digest(readback) != sha256:
             raise BackupError("BACKUP_READBACK_MISMATCH")
         readback.unlink()
-        mark = root / "verified.json"
-        mark.write_text(json.dumps({"archive": name, "bytes": expected["size"],
-                                   "md5": expected["md5"], "sha256": sha256}))
-        receipt("unknown", "receipt", "Backup bytes verified; marker not confirmed",
-                backup_verified=True, **evidence)
-        store.upload(mark, remote_path + MARKER_SUFFIX)
         receipt("unknown", "retention", "New backup verified; retention not confirmed",
                 backup_verified=True, **evidence)
-        retained = prune(store, destination, root, name)
+        retained, invalid = prune(store, destination, name)
     except UploadError as error:
         raise BackupError(str(error)) from None
+    if invalid:
+        receipt("failed", "retention",
+                f"New backup verified; {invalid} historical automatic archive(s) failed integrity checks",
+                backup_verified=True, retained=retained, reason="RETENTION_HISTORY_INVALID", **evidence)
+        raise BackupError("RETENTION_HISTORY_INVALID")
     receipt("succeeded", "complete", "Notion backup uploaded and read back",
             backup_verified=True, retained=retained, **evidence)
 
@@ -303,7 +256,7 @@ def main():
     except (KeyError, ValueError):
         raise BackupError("ATTEMPT_INVALID") from None
     command = sys.argv[1]
-    commands = {"prepare": prepare, "restore": restore,
+    commands = {"initialize": initialize, "prepare": prepare, "restore": restore,
                 "collect": collect, "publish": publish}
     if command not in commands:
         raise BackupError("COMMAND_INVALID")

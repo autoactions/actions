@@ -49,9 +49,14 @@ jobs:
           WORKFLOW_ACTION_CLAIM_URL: ${{ vars.WORKFLOW_ACTION_CLAIM_URL }}
         run: python3 .github/scripts/session_action.py claim
 
+      - name: Initialize failed Task receipt
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: python3 .github/scripts/notion_backup.py initialize
+
       - name: Prepare pinned browser and Koofr client dependencies
         run: |
-          python3 -m pip install --target "$RUNNER_TEMP/notion-backup-deps" playwright==1.59.0 cryptography==46.0.3
+          python3 -m pip install --target "$RUNNER_TEMP/notion-backup-deps" playwright==1.59.0
           python3 .github/scripts/session_rclone.py install
 
       - name: Prepare existing encrypted Profile Cache lookup
@@ -87,7 +92,7 @@ jobs:
       - name: Encrypt and publish verified backup to approved destination
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
-          NOTION_BACKUP_PUBLIC_KEY: ${{ vars.NOTION_BACKUP_PUBLIC_KEY }}
+          NOTION_BACKUP_PASSWORD: ${{ secrets.NOTION_BACKUP_PASSWORD }}
           RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}
         run: |
           PYTHONPATH="$RUNNER_TEMP/notion-backup-deps" python3 .github/scripts/notion_backup.py publish
