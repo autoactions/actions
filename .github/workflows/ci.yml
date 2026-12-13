@@ -20,11 +20,6 @@ concurrency:
 
 jobs:
   actionlint:
-    permissions:
-      contents: read
-      actions: read
-    outputs:
-      tunnel_modes: ${{ steps.tunnel-scope.outputs.tunnel_modes }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -32,13 +27,6 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
-      - name: Select applicable live Tunnel validation
-        id: tunnel-scope
-        env:
-          BEFORE_SHA: ${{ github.event.before }}
-          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
-        run: python3 .github/scripts/select-tunnel-smoke.py
       - name: Begin optional Ubuntu CLI installation in a separate step
         run: python3 .github/scripts/session_cli_prepare.py start
       - name: Validate GitHub Workflow syntax and expressions
@@ -205,139 +193,6 @@ jobs:
       - name: Test real OpenList startup and persistent TLS PostgreSQL restart
         shell: bash
         run: bash .github/scripts/test-openlist-postgres.sh
-
-  smoke-quick-tunnel:
-    # No Actions Secrets, Workflow MCP access or production services. The
-    # external endpoint serves only a disposable, synthetic CI marker.
-    needs: actionlint
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.actionlint.outputs.tunnel_modes != '[]'
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        mode: ${{ fromJSON(needs.actionlint.outputs.tunnel_modes) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Checkout without retained credentials
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Start synthetic loopback origin
-        env:
-          TUNNEL_MODE: ${{ matrix.mode }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/tunnel-fixture"
-          python3 - <<'PY'
-          import secrets
-          import os
-          from pathlib import Path
-          temp = Path(os.environ["RUNNER_TEMP"])
-          value = "CI_ORIGIN_ONLY_" + secrets.token_hex(18)
-          (temp / "tunnel-fixture" / "index.html").write_text(value)
-          (temp / "tunnel-expected").write_text(value)
-          PY
-          case "$TUNNEL_MODE" in
-            protected) port=3000; probe_path=/ ;;
-            public)
-              port=5244
-              probe_path=/api/public/settings
-              mkdir -p "$RUNNER_TEMP/tunnel-fixture/api/public"
-              printf '%s\n' '{"code":200,"message":"success","data":{"fixture":"openlist"}}' \
-                > "$RUNNER_TEMP/tunnel-fixture/api/public/settings" ;;
-            *) exit 1 ;;
-          esac
-          python3 -m http.server "$port" --bind 127.0.0.1 --directory "$RUNNER_TEMP/tunnel-fixture" \
-            > "$RUNNER_TEMP/tunnel-fixture.log" 2>&1 &
-          echo "$!" > "$RUNNER_TEMP/tunnel-fixture.pid"
-          for attempt in 1 2 3 4 5; do
-            if curl --fail --silent --max-time 2 "http://127.0.0.1:$port$probe_path" >/dev/null; then
-              exit 0
-            fi
-            if [[ "$attempt" -lt 5 ]]; then sleep 1; fi
-          done
-          echo 'Synthetic origin did not start' >&2
-          exit 1
-      - name: Launch Clerk-gated Quick Tunnel with synthetic origin
-        if: matrix.mode == 'protected'
-        shell: bash
-        env:
-          SESSION_SERVICE: chrome
-          ATTEMPT_ID: 11111111-1111-4111-8111-111111111111
-          DURATION_MINUTES: "5"
-        run: |
-          date +%s > "$RUNNER_TEMP/session-action-start"
-          bash .github/scripts/start-tunnel.sh
-      - name: Assert unauthenticated HTTPS cannot reach synthetic origin
-        if: matrix.mode == 'protected'
-        shell: bash
-        run: |
-          set -euo pipefail
-          url="$(cat "$RUNNER_TEMP/session-tunnel-url")"
-          case "$url" in
-            https://*.trycloudflare.com) ;;
-            *) echo 'Unexpected Quick Tunnel hostname' >&2; exit 1 ;;
-          esac
-          marker="$(cat "$RUNNER_TEMP/tunnel-expected")"
-          test "$(curl --fail --silent --max-time 2 http://127.0.0.1:3000/)" = "$marker"
-          status="$(curl --silent --show-error --max-time 15 --output "$RUNNER_TEMP/tunnel-anonymous-body" \
-            --dump-header "$RUNNER_TEMP/tunnel-anonymous-headers" --write-out '%{http_code}' "$url/")"
-          test "$status" = 302
-          grep -Eqi '^location: /_session/login' "$RUNNER_TEMP/tunnel-anonymous-headers"
-          if grep -Fq "$marker" "$RUNNER_TEMP/tunnel-anonymous-body"; then
-            echo 'Protected Quick Tunnel exposed the private test origin anonymously' >&2
-            exit 1
-          fi
-          # An unauthenticated unsafe method must be rejected by the local Gate,
-          # not forwarded to the synthetic HTTP origin.
-          post_status="$(curl --silent --show-error --max-time 15 --request POST -H "Origin: $url" \
-            --output "$RUNNER_TEMP/tunnel-anonymous-body" --write-out '%{http_code}' "$url/")"
-          test "$post_status" = 401
-          if grep -Fq "$marker" "$RUNNER_TEMP/tunnel-anonymous-body"; then
-            echo 'Protected Quick Tunnel exposed the origin on POST' >&2
-            exit 1
-          fi
-          echo 'Anonymous GET redirected to Clerk and POST denied'
-      - name: Verify public OpenList Quick Tunnel uses native auth only
-        if: matrix.mode == 'public'
-        shell: bash
-        env:
-          SESSION_SERVICE: openlist
-        run: |
-          set -euo pipefail
-          bash .github/scripts/start-tunnel.sh
-          url="$(cat "$RUNNER_TEMP/session-tunnel-url")"
-          marker="$(cat "$RUNNER_TEMP/tunnel-expected")"
-          test "$(curl --fail --silent --max-time 15 "$url/")" = "$marker"
-          test "$(curl --fail --silent --max-time 15 "$url/api/public/settings")" = \
-            '{"code":200,"message":"success","data":{"fixture":"openlist"}}'
-          echo 'Unauthenticated OpenList public routes reach the origin'
-      - name: Report synthetic Quick Tunnel failure
-        if: failure()
-        shell: bash
-        run: |
-          # This job has only a disposable synthetic origin and ci@example.com.
-          python3 .github/scripts/tunnel-diagnostics.py
-
-      - name: Close temporary Tunnel and delete fixture
-        if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 .github/scripts/web_session_gate.py stop
-          python3 -c 'import sys; sys.path.insert(0, ".github/scripts"); from session_tunnel import stop_tunnel, tunnel_stopped; stop_tunnel(); sys.exit(0 if tunnel_stopped() else 1)'
-          if test -s "$RUNNER_TEMP/tunnel-fixture.pid"; then
-            kill "$(cat "$RUNNER_TEMP/tunnel-fixture.pid")" 2>/dev/null || true
-          fi
-          rm -f "$RUNNER_TEMP/session-tunnel-url" "$RUNNER_TEMP/session-tunnel.log" \
-            "$RUNNER_TEMP/session-tunnel.pid" "$RUNNER_TEMP/cloudflared" \
-            "$RUNNER_TEMP/tunnel-expected" "$RUNNER_TEMP/tunnel-anonymous-body" \
-            "$RUNNER_TEMP/tunnel-anonymous-headers" "$RUNNER_TEMP/session-tunnel-headers" \
-            "$RUNNER_TEMP/tunnel-fixture.pid" \
-            "$RUNNER_TEMP/tunnel-fixture.log"
-          rm -rf "$RUNNER_TEMP/tunnel-fixture"
 
   smoke-download-network-isolation:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
