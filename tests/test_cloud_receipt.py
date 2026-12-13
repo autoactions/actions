@@ -18,12 +18,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class CloudReceiptTests(unittest.TestCase):
     def read_result(self, root, action):
-        source = (ROOT / ".github/workflows" / (action + ".yml")).read_text()
+        source = (ROOT / ".github/workflows" / (action + ".yml")).read_text(encoding="utf-8")
         self.assertIn("WORKFLOW_ACTION_OUTPUT_KIND: structured", source)
         schema = json.loads(next(line.split(": ", 1)[1].strip("'")
                                  for line in source.splitlines()
                                  if line.startswith("  WORKFLOW_ACTION_OUTPUT_SCHEMA: ")))
-        value = json.loads((Path(root) / (action + "-result.json")).read_text())
+        value = json.loads((Path(root) / (action + "-result.json")).read_text(encoding="utf-8"))
         self.assertFalse(set(value) - set(schema["properties"]))
         self.assertFalse(set(schema["required"]) - set(value))
         for key, field in value.items():
@@ -47,7 +47,7 @@ class CloudReceiptTests(unittest.TestCase):
                 api = native.Offline(tool, [observation])
                 env = {"RUNNER_TEMP": root, "ATTEMPT_ID": download.ATTEMPT,
                        "CLOUD_URLS": json.dumps(download.URLS[:1]), "CLOUD_PATH": native.DEST, "CLOUD_TOOL": tool}
-                with patch.dict(os.environ, env, clear=True), patch.object(download.cloud, "read_private_token"), patch.object(download.cloud, "OpenListAPI", return_value=api), patch.object(download.cloud, "NATIVE_ACCEPTANCE_BUDGET", 0.02), patch.object(download.cloud.time, "sleep"):
+                with patch.dict(os.environ, env, clear=True), patch.object(download.cloud, "read_private_token"), patch.object(download.cloud, "OpenListAPI", return_value=api), native.native_clock():
                     self.assertEqual(download.cloud.main(), exit_code)
                 result = self.read_result(root, "cloud-download")
                 self.assertEqual(result["outcome"], expected)

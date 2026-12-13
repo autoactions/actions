@@ -1,9 +1,20 @@
 """Pinned OpenList task observations, not a live-provider acceptance test."""
 import unittest
+from contextlib import contextmanager
 from unittest.mock import patch
 from test_cloud_download import cloud, Native, Receipt, ATTEMPT, URLS
 
 DEST = '/source/download'
+
+
+@contextmanager
+def native_clock():
+    clock = [0.0]
+    def sleep(seconds):
+        clock[0] += seconds
+    with patch.object(cloud.time, "monotonic", side_effect=lambda: clock[0]), \
+            patch.object(cloud.time, "sleep", side_effect=sleep):
+        yield
 
 class Offline(Native):
     def __init__(self, tool, observations):
@@ -37,7 +48,7 @@ class NativeSubmissionTests(unittest.TestCase):
     def run_one(self, tool, observations):
         api = Offline(tool,observations)
         receipt = Receipt()
-        with patch.object(cloud.time,'sleep'):
+        with native_clock():
             cloud.run_download(api,(ATTEMPT,URLS[:1],DEST,tool),receipt)
         return api, receipt
     def test_115_zero_percent_is_accepted_without_staging(self):
@@ -49,7 +60,7 @@ class NativeSubmissionTests(unittest.TestCase):
         self.assertFalse(any(x[0] in ('/api/fs/mkdir','/api/fs/copy','/api/fs/remove') for x in api.calls))
     def test_pikpak_running_even_with_empty_message_is_unconfirmed(self):
         api, receipt = Offline('PikPak', [{'state':1,'status':'[PikPak]: ','progress':0}]), Receipt()
-        with patch.object(cloud, 'NATIVE_ACCEPTANCE_BUDGET', 0.01), patch.object(cloud.time, 'sleep'):
+        with native_clock():
             with self.assertRaises(cloud.TransferError):
                 cloud.run_download(api, (ATTEMPT, URLS[:1], DEST, 'PikPak'), receipt)
         self.assertEqual(receipt.value['accepted_urls'], 0)
@@ -77,7 +88,7 @@ class NativeSubmissionTests(unittest.TestCase):
         ):
             with self.subTest(tool=tool,observation=observation):
                 api,r=Offline(tool,[observation]),Receipt()
-                with patch.object(cloud,'NATIVE_ACCEPTANCE_BUDGET',0.002), patch.object(cloud.time,'sleep'):
+                with native_clock():
                     with self.assertRaises(cloud.TransferError):
                         cloud.run_download(api,(ATTEMPT,URLS[:1],DEST,tool),r)
                 self.assertEqual(r.value['unknown_urls'],1)
@@ -118,7 +129,7 @@ class NativeSubmissionTests(unittest.TestCase):
              'error': 'failed to download download-1, error: quota exceeded'},
         ])
         receipt = Receipt()
-        with patch.object(cloud.time, 'sleep'):
+        with native_clock():
             with self.assertRaises(cloud.TransferError):
                 cloud.run_download(api, (ATTEMPT, URLS[:1], DEST, 'PikPak'), receipt)
         self.assertEqual(receipt.value['accepted_urls'], 0)
