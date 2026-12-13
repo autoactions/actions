@@ -23,7 +23,7 @@ import urllib.parse
 import urllib.request
 
 BROKER = "https://rca.lirtual.dpdns.org/web-session"
-ORIGIN = re.compile(r"https://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com")
+ORIGIN = re.compile(r"https://(?:chrome|code-server|ubuntu)\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
 ATTEMPT = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 RANDOM = re.compile(r"[A-Za-z0-9_-]{43}")
 STATE_COOKIE = "__Host-session-state"
@@ -289,7 +289,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(503)
 
 
-def proxy_config(gate_port=GATE_PORT, auth_port=AUTH_PORT, backend_port=8080):
+def proxy_config(gate_port=GATE_PORT, auth_port=AUTH_PORT, backend_port=8080, instance=""):
+    if instance and not re.fullmatch(r"[a-f0-9]{32}", instance):
+        raise ValueError("invalid instance marker")
     # Variables are Nginx runtime values, not caller-provided configuration.
     # Gate and upstream listen only on loopback.
     return f"""worker_processes 1;
@@ -362,6 +364,7 @@ http {{
   }}
   location @unauthorized {{
    add_header Cache-Control no-store always;
+   add_header X-Session-Instance "{instance}" always;
    if ($upgraded = 1) {{ return 401; }}
    if ($unsafe = 1) {{ return 401; }}
    return 302 /_session/login;
@@ -378,13 +381,15 @@ def gate_root():
 def stored_origin(root):
     try:
         origin = (root / "origin").read_text(encoding="ascii").strip()
-        return origin if ORIGIN.fullmatch(origin) else None
+        from session_tunnel import valid_origin
+        return origin if valid_origin(origin,(root / "service").read_text(encoding="ascii").strip()) else None
     except (OSError, UnicodeError):
         return None
 
 
 def publish_origin(root, origin):
-    if not ORIGIN.fullmatch(origin):
+    from session_tunnel import valid_origin
+    if not valid_origin(origin,(root / "service").read_text(encoding="ascii").strip()):
         raise ValueError("invalid tunnel locator")
     path = root / "origin"
     try:
@@ -434,16 +439,25 @@ def check_local(root):
     return origin
 
 
-def probe_public(origin):
+def probe_public(origin, instance):
     if not ORIGIN.fullmatch(origin):
         raise ValueError("invalid origin")
     connection = http.client.HTTPSConnection(origin[8:], timeout=3, context=ssl.create_default_context())
     try:
         connection.request("GET", "/")
         response = connection.getresponse()
-        return response.status, response.getheader("Location")
+        return (response.status, response.getheader("Location"),
+                response.getheader("X-Session-Instance")) == (302, "/_session/login", instance)
     finally:
         connection.close()
+
+
+def check_public(root):
+    origin = check_local(root)
+    instance = (root / "instance").read_text(encoding="ascii").strip()
+    if not re.fullmatch(r"[a-f0-9]{32}", instance) or not probe_public(origin, instance):
+        raise ValueError("public gate instance unconfirmed")
+    return origin
 
 
 def check(root):
@@ -452,7 +466,7 @@ def check(root):
     locator = (root.parent / "session-tunnel-url").read_text(encoding="ascii").strip()
     if origin != locator or tunnel_pid() is None:
         raise ValueError("tunnel not ready")
-    if probe_public(origin) != (302, "/_session/login"):
+    if check_public(root) != origin:
         raise ValueError("public gate not ready")
     # Recheck both local dependencies after the network probe.
     if check_local(root) != origin or tunnel_pid() is None:
@@ -474,14 +488,13 @@ def serve(root, attempt, run_id, run_attempt, deadline):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
+        # Named Tunnel maps the outer gate to one fixed loopback port. Only
+        # Ubuntu backend and private auth listener remain dynamically allocated.
         port = GATE_PORT
-        if managed:
-            # Ubuntu is a general-purpose Runner; avoid fixed application ports.
-            with socket.socket() as listener:
-                listener.bind(("127.0.0.1", 0))
-                port = listener.getsockname()[1]
-        config = (proxy_config(port, server.server_port, backend_port(root)) if managed
-                  else proxy_config(backend_port=backend_port(root)))
+        instance = secrets.token_hex(16)
+        (root / "instance").write_text(instance, encoding="ascii")
+        config = (proxy_config(port, server.server_port, backend_port(root), instance) if managed
+                  else proxy_config(backend_port=backend_port(root), instance=instance))
         (root / "nginx.conf").write_text(config, encoding="ascii")
         command = ["/usr/sbin/nginx", "-p", str(root) + "/", "-c", "nginx.conf"]
         subprocess.run(command + ["-t"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
@@ -710,6 +723,8 @@ def main():
         managed_serve(root)
     elif command == ["check-local"]:
         check_local(root)
+    elif command == ["check-public"]:
+        check_public(root)
     elif command == ["stop"]:
         stop(root)
     elif command == ["check"]:

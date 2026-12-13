@@ -63,3 +63,44 @@ class SessionTunnelTests(unittest.TestCase):
                 proc.terminate()
                 proc.wait(timeout=3)
                 proc.stdout.close()
+
+
+class NativeOpenListProofTests(unittest.TestCase):
+    def test_current_native_container_must_observe_the_exact_unique_request(self):
+        from unittest.mock import Mock
+        import json
+        origin="https://openlist.sessions.example.invalid"
+        connection=Mock()
+        response=connection.getresponse.return_value
+        response.status=200
+        response.read.return_value=json.dumps({"code":200,"data":{}}).encode()
+        marker="a"*32
+        path="/api/public/settings?session_probe="+marker
+        logs=lambda value: subprocess.CompletedProcess([],0,stdout=value,stderr=b"")
+        with patch.object(tunnel.http.client,"HTTPSConnection",return_value=connection), \
+             patch.object(tunnel.secrets,"token_hex",return_value=marker), \
+             patch.object(tunnel.time,"sleep"), \
+             patch.object(tunnel.subprocess,"run") as docker:
+            docker.return_value=logs(('GET "'+path+'"').encode())
+            self.assertTrue(tunnel.openlist_instance_ready(origin))
+            connection.request.assert_called_with("GET",path,headers={"Cache-Control":"no-cache"})
+            docker.assert_called_with(["docker","logs","--tail","200","session-openlist"],capture_output=True,timeout=2)
+            docker.return_value=logs(b'GET "/api/public/settings?session_probe=previous"')
+            self.assertFalse(tunnel.openlist_instance_ready(origin))
+            docker.reset_mock()
+            response.read.return_value=b'{"code":500,"data":{}}'
+            self.assertFalse(tunnel.openlist_instance_ready(origin))
+            docker.assert_not_called()
+
+    @unittest.skipUnless(os.name=="posix","private Linux credentials")
+    def test_credential_origin_denies_foreign_service_and_unowned_files(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)/"credentials"
+            root.mkdir(mode=0o700)
+            origin="https://ubuntu.sessions.example.invalid"
+            for name,value in (("origin",origin),("token","fixture")):
+                path=root/name;path.write_text(value+"\n");path.chmod(0o600)
+            self.assertEqual(tunnel.credential_origin(root,"ubuntu-browser"),origin)
+            with self.assertRaises(ValueError):tunnel.credential_origin(root,"chrome")
+            (root/"token").chmod(0o644)
+            with self.assertRaises(ValueError):tunnel.credential_origin(root,"ubuntu")

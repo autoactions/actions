@@ -4,19 +4,22 @@ set -euo pipefail
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 service="${SESSION_SERVICE:-}"
 case "$service" in
-  chrome|code-server) port=8081 ;;
-  openlist) port=5244 ;;
+  chrome|code-server|openlist) ;;
   ubuntu-browser)
-    port="${SESSION_BROWSER_GUI_PORT:-}"
-    [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) || { echo 'Invalid browser GUI loopback port' >&2; exit 1; }
+    backend_port="${SESSION_BROWSER_GUI_PORT:-}"
+    [[ "$backend_port" =~ ^[1-9][0-9]{0,4}$ ]] && (( backend_port <= 65535 )) || { echo 'Invalid browser GUI loopback port' >&2; exit 1; }
     umask 077
     ;;
   *) echo 'Unknown tunnel service' >&2; exit 1 ;;
 esac
 
+if [[ "${1:-}" != prepare ]]; then
+  rm -f -- "$RUNNER_TEMP/session-tunnel-url" "$RUNNER_TEMP/session-tunnel-url.tmp"
+fi
+
 # All protected GUIs use the shared Clerk gate. OpenList owns native auth.
 # Ubuntu's gate remains a child of its existing RCA-managed ingress group.
-# Official immutable cloudflared 2026.10.3 linux-amd64 for Quick Tunnels.
+# Official immutable cloudflared 2026.10.3 linux-amd64 for remotely managed Named Tunnels.
 binary="$RUNNER_TEMP/cloudflared"
 prepare_started=$SECONDS
 if [[ "$service" != chrome || ! -f "$binary" ]]; then
@@ -36,7 +39,7 @@ if [[ "${1:-}" == prepare ]]; then
 fi
 
 log="$RUNNER_TEMP/session-tunnel.log"
-# One budget for allocation, backoff and HTTPS readiness, not one per attempt.
+# One budget for connection and public instance readiness.
 deadline=$((SECONDS + 180))
 if [[ "$service" == ubuntu-browser ]]; then
   remaining=$((SESSION_BROWSER_PARENT_DEADLINE - $(date +%s)))
@@ -51,7 +54,6 @@ if (( remaining < 180 )); then
 fi
 # Ubuntu GUI is additionally bounded by the existing RCA opening deadline and
 # managed process group; its private RUNNER_TEMP is not the Job's RUNNER_TEMP.
-rm -f -- "$RUNNER_TEMP/session-tunnel-url" "$RUNNER_TEMP/session-tunnel-url.tmp"
 if [[ "$service" == ubuntu-browser ]]; then
   # The foreground RCA service owns both background children. Revoke the
   # locator and finish their shutdown even when startup fails before Ready.
@@ -79,150 +81,103 @@ if [[ "$service" == ubuntu-browser ]]; then
     sleep .1
   done
   [[ -f "$RUNNER_TEMP/web-session-gate/ready" ]] || exit 1
-  port="$(cat "$RUNNER_TEMP/web-session-gate/port")"
-  [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) || exit 1
+  [[ "$(cat "$RUNNER_TEMP/web-session-gate/port")" == 8081 ]] || exit 1
 elif [[ "$service" == code-server || "$service" == chrome ]]; then
   python3 "$script_dir/web_session_gate.py" start
 fi
 tunnel_started=$SECONDS
-probe_http() {
-  local stage=$1 output=$2
-  shift 2
-  # Keep response data on stdout; emit only safe numeric diagnostics on stderr.
-  curl --silent --write-out "${output}%{stderr}Quick Tunnel probe $stage: curl_exit=%{exitcode} HTTP=%{http_code} elapsed=%{time_total}s\n" "$@"
-}
-wait_ready() {
-  while (( SECONDS < deadline )); do
-    if [[ "$service" == ubuntu-browser ]] && ! kill -0 "$gate_pid" 2>/dev/null; then return 1; fi
-    if ! kill -0 "$pid" 2>/dev/null; then
-      local exit_status=0
-      wait "$pid" || exit_status=$?
-      rm -f -- "$RUNNER_TEMP/session-tunnel.pid" || return 1
-      python3 "$script_dir/tunnel-diagnostics.py" >&2 || true
-      # Match the pinned cloudflared's explicit provisioning rejection, not a
-      # generic 429, DNS/network error, or an already allocated tunnel.
-      if [[ "$exit_status" == 1 && "$locator_seen" == false && "$connection_seen" == false ]] &&
-        ! grep -Eq 'https://[a-z0-9-]+\.trycloudflare\.com|Registered tunnel connection' "$log" &&
-        grep -Eq '(^|[[:space:]])quick tunnel provisioning failed with status 429(:|[[:space:]]*$)' "$log"; then
-        return 42
-      fi
-      echo 'Cloudflare Tunnel exited before Ready' >&2
-      return 1
-    fi
-    local probe_timeout=$((deadline - SECONDS))
-    (( probe_timeout <= 4 )) || probe_timeout=4
-    (( probe_timeout > 0 )) || break
-    if [[ "$connection_seen" == false ]] && grep -Fq 'Registered tunnel connection' "$log"; then
-      connection_seen=true
-      printf 'Quick Tunnel connection registered (observed): %ds\n' "$((SECONDS - tunnel_started))"
-    fi
-    candidate="$(grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' "$log" | head -n 1 || true)"
-    if [[ -n "$candidate" ]]; then
-      if [[ "$locator_seen" == false ]]; then
-        locator_seen=true
-        locator_elapsed=$((SECONDS - tunnel_started))
-        printf 'Quick Tunnel locator available: %ds\n' "$locator_elapsed"
-      fi
-      if [[ "$service" == openlist ]]; then
-        # A public Tunnel is Ready only when the actual OpenList public API is
-        # reachable anonymously. An authentication redirect or generic HTTP 200 cannot pass.
-        if probe_http public '' --fail --max-time "$probe_timeout" "$candidate/api/public/settings" |
-          python3 -c 'import json,sys; r=json.load(sys.stdin); sys.exit(0 if isinstance(r,dict) and r.get("code")==200 and isinstance(r.get("data"),dict) else 1)' 2>/dev/null &&
-          (( SECONDS < deadline )) && kill -0 "$pid" 2>/dev/null; then
-          url="$candidate"
-          return 0
-        fi
-      else
-        # The actual allocated locator binds the otherwise closed local gate.
-        python3 "$script_dir/web_session_gate.py" origin "$candidate" || return 1
-        headers="$RUNNER_TEMP/session-tunnel-headers"
-        : >"$headers" || return 1
-        get_rc=0
-        status="$(probe_http GET '%{http_code}' --max-time "$probe_timeout" --dump-header "$headers" --output /dev/null "$candidate/")" || get_rc=$?
-        location="$(awk 'tolower($1) == "location:" { gsub(/\r/, "", $2); print $2 }' "$headers" 2>/dev/null | tail -n 1 || true)"
-        if (( get_rc == 0 )) && [[ "$status" == 302 && "$location" == /_session/login ]]; then
-          probe_timeout=$((deadline - SECONDS))
-          (( probe_timeout > 0 )) || break
-          (( probe_timeout <= 2 )) || probe_timeout=2
-          post_rc=0
-          post="$(probe_http POST '%{http_code}' --max-time "$probe_timeout" --request POST -H "Origin: $candidate" --output /dev/null "$candidate/")" || post_rc=$?
-          probe_timeout=$((deadline - SECONDS))
-          (( probe_timeout > 0 )) || break
-          (( probe_timeout <= 2 )) || probe_timeout=2
-          ws_rc=0
-          ws="$(probe_http WS '%{http_code}' --max-time "$probe_timeout" --http1.1 -H "Origin: $candidate" -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' --output /dev/null "$candidate/")" || ws_rc=$?
-          if [[ "$post" == 401 && "$ws" == 401 ]] && (( post_rc == 0 && ws_rc == 0 && SECONDS < deadline )) && kill -0 "$pid" 2>/dev/null; then
-            url="$candidate"
-            return 0
-          fi
-        fi
-      fi
-    fi
-    local pause=$((deadline - SECONDS))
-    (( pause <= 2 )) || pause=2
-    if (( pause > 0 )); then sleep "$pause"; fi
-  done
-  printf 'Quick Tunnel readiness failed: elapsed=%ds locator_seen=%s\n' "$((SECONDS - tunnel_started))" "$locator_seen" >&2
-  python3 "$script_dir/tunnel-diagnostics.py" >&2 || true
-  echo 'Cloudflare Tunnel access check never became reachable' >&2
-  return 1
-}
-
-for attempt in 1 2 3; do
-  if (( SECONDS >= deadline )); then
-    echo 'Quick Tunnel startup budget exhausted' >&2
-    exit 1
-  fi
-  url=''
-  locator_seen=false
-  locator_elapsed=0
-  connection_seen=false
-  drain=()
-  if [[ "$service" == ubuntu-browser ]]; then
-    drain=(--grace-period 2s)
-  fi
-  printf 'Quick Tunnel allocation attempt %d/3 at %s\n' "$attempt" "$(date -u +%FT%TZ)"
-  "$binary" tunnel --no-autoupdate --url "http://127.0.0.1:$port" "${drain[@]}" >"$log" 2>&1 &
-  pid=$!
-  printf '%s\n' "$pid" >"$RUNNER_TEMP/session-tunnel.pid"
-  result=0
-  wait_ready || result=$?
-  case "$result" in
-    0) echo "Quick Tunnel attempt $attempt/3: ready"; break ;;
-    42) echo "Quick Tunnel attempt $attempt/3: provisioning_429" >&2 ;;
-    *) echo "Quick Tunnel attempt $attempt/3: failed" >&2 ;;
-  esac
-  if (( result != 42 )); then exit 1; fi
-  if (( attempt == 3 )); then
-    echo 'Quick Tunnel provisioning rate limited; attempts exhausted' >&2
-    exit 1
-  fi
-  delay=$((15 * attempt + RANDOM % 3))
-  if (( SECONDS + delay >= deadline )); then
-    echo 'Quick Tunnel provisioning rate limited; insufficient startup budget' >&2
-    exit 1
-  fi
-  printf 'Quick Tunnel provisioning rate limited; retry %d/2 after %ds\n' "$attempt" "$delay" >&2
-  sleep "$delay"
-done
-printf 'Quick Tunnel HTTPS readiness after locator: %ds\n' "$((SECONDS - tunnel_started - locator_elapsed))"
-if [[ "$connection_seen" == false ]]; then
-  echo 'Quick Tunnel connection registration marker not observed before Ready'
+# The service-specific origin and connector credential come only from the
+# signed Workflow response. RCA supplies the existing parent-private path.
+credentials="${SESSION_TUNNEL_CREDENTIALS:-$RUNNER_TEMP/session-tunnel-credentials}"
+candidate="$(python3 "$script_dir/session_tunnel.py" origin "$credentials" "$service")"
+if [[ "$service" != openlist ]]; then
+  python3 "$script_dir/web_session_gate.py" origin "$candidate"
 fi
+drain=()
+if [[ "$service" == ubuntu-browser ]]; then
+  drain=(--grace-period 2s)
+fi
+if (( SECONDS >= deadline )); then
+  echo 'Named Tunnel startup budget exhausted' >&2
+  exit 1
+fi
+umask 077
+"$binary" tunnel --no-autoupdate "${drain[@]}" run --token-file "$credentials/token" >"$log" 2>&1 &
+pid=$!
+printf '%s\n' "$pid" >"$RUNNER_TEMP/session-tunnel.pid"
+if [[ "$service" != ubuntu-browser ]]; then
+  cleanup_failed_launch() {
+    local status=$?
+    trap - EXIT
+    if (( status != 0 )); then
+      kill -TERM "$pid" 2>/dev/null || true
+      wait "$pid" || true
+      rm -f -- "$RUNNER_TEMP/session-tunnel.pid" "$RUNNER_TEMP/session-tunnel-url"
+    fi
+    exit "$status"
+  }
+  trap cleanup_failed_launch EXIT
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
+fi
+connection_seen=false
+ready=false
+stage=connection_registration
+while (( SECONDS < deadline )); do
+  if [[ "$service" == ubuntu-browser ]] && ! kill -0 "$gate_pid" 2>/dev/null; then
+    echo 'Session Gate exited before Ready' >&2
+    exit 1
+  fi
+  if ! kill -0 "$pid" 2>/dev/null; then
+    wait "$pid" || true
+    python3 "$script_dir/tunnel-diagnostics.py" >&2 || true
+    echo 'Cloudflare Tunnel exited before Ready' >&2
+    exit 1
+  fi
+  if grep -Fq 'Registered tunnel connection' "$log"; then
+    if [[ "$connection_seen" == false ]]; then
+      connection_seen=true
+      printf 'Named Tunnel connection registered: %ds\n' "$((SECONDS - tunnel_started))"
+    fi
+    stage=instance_proof
+    if [[ "$service" == openlist ]]; then
+      python3 "$script_dir/session_tunnel.py" check-openlist "$candidate" 2>/dev/null && ready=true
+    else
+      # The current Gate marker must match the public anonymous redirect.
+      # Also retain the existing unauthenticated HTTP/WS denial checks.
+      if python3 "$script_dir/web_session_gate.py" check-public 2>/dev/null; then
+        stage=anonymous_access
+        post="$(curl --silent --max-time 2 --request POST -H "Origin: $candidate" --output /dev/null --write-out '%{http_code}' "$candidate/")" || post=''
+        ws="$(curl --silent --max-time 2 --http1.1 -H "Origin: $candidate" -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' --output /dev/null --write-out '%{http_code}' "$candidate/")" || ws=''
+        [[ "$post" == 401 && "$ws" == 401 ]] && ready=true
+      fi
+    fi
+    if [[ "$ready" == true ]] && (( SECONDS < deadline )) && kill -0 "$pid" 2>/dev/null; then
+      break
+    fi
+    ready=false
+  fi
+  if (( SECONDS < deadline )); then sleep 1; fi
+done
+if [[ "$ready" != true ]]; then
+  printf 'Named Tunnel readiness unconfirmed: stage=%s elapsed=%ds\n' "$stage" "$((SECONDS - tunnel_started))" >&2
+  python3 "$script_dir/tunnel-diagnostics.py" >&2 || true
+  exit 1
+fi
+url="$candidate"
 if [[ "$service" == ubuntu-browser ]]; then
   python3 "$script_dir/web_session_gate.py" check-local
   kill -0 "$gate_pid" 2>/dev/null && kill -0 "$pid" 2>/dev/null || exit 1
   printf '%s\n' "$url" >"$RUNNER_TEMP/session-tunnel-url.tmp"
   mv -- "$RUNNER_TEMP/session-tunnel-url.tmp" "$RUNNER_TEMP/session-tunnel-url"
   # The RCA supervisor owns the shell, Gate and tunnel as one group.
-  # Either dependency exiting ends the ingress; supervisor cleans up.
   wait -n "$pid" "$gate_pid"
   exit $?
 fi
 printf '%s\n' "$url" >"$RUNNER_TEMP/session-tunnel-url"
 if [[ "$service" == openlist ]]; then
-  printf '### %s Session\n\nTunnel: %s\n\nOpenList handles user login and guest permissions; this public URL has no Cloudflare email gate. The tunnel expires with the GitHub Job.\n' "$service" "$url" >> "$GITHUB_STEP_SUMMARY"
+  printf '### %s Session\n\nTunnel: %s\n\nOpenList handles user login and guest permissions. The fixed address is available while the Session runs.\n' "$service" "$url" >> "$GITHUB_STEP_SUMMARY"
 elif [[ "$service" == code-server || "$service" == chrome ]]; then
-  printf '### %s Session\n\nTunnel: %s\n\nOwner access uses Clerk through the local Session gate. The tunnel expires with the GitHub Job.\n' "$service" "$url" >> "$GITHUB_STEP_SUMMARY"
+  printf '### %s Session\n\nTunnel: %s\n\nOwner access uses Clerk through the local Session gate. The fixed address is available while the Session runs.\n' "$service" "$url" >> "$GITHUB_STEP_SUMMARY"
 fi
-echo 'Cloudflare Tunnel is ready; locator recorded in the GitHub Job summary'
+echo 'Named Tunnel current instance verified; locator recorded in the GitHub Job summary'

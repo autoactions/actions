@@ -67,7 +67,9 @@ jobs:
         env:
           SESSION_ACTION_CODE_SERVER: "1"
         run: bash .github/scripts/start-code-server.sh
-      - name: Start Cloudflare Tunnel and verify HTTPS route
+      - name: Obtain Session Tunnel credential
+        run: python3 .github/scripts/session_action.py tunnel
+      - name: Start Named Tunnel and verify HTTPS route
         shell: bash
         env:
           SESSION_SERVICE: code-server
@@ -107,5 +109,6 @@ jobs:
             kill "$(cat "$RUNNER_TEMP/session-service.pid")" 2>/dev/null || true
           fi
           docker rm --force session-chrome session-openlist >/dev/null 2>&1 || true
+          rm -rf "$RUNNER_TEMP/session-tunnel-credentials"
           rm -f "$RUNNER_TEMP/session-tunnel-url" "$RUNNER_TEMP/session-tunnel.log" "$RUNNER_TEMP/cloudflared"
           exit "$cleanup_error"

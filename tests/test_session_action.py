@@ -2,12 +2,14 @@
 import importlib.util
 import json
 import os
+import sys
 from pathlib import Path
 import tempfile
 import unittest
 from unittest import mock
 
 PATH = Path(__file__).resolve().parents[1] / ".github/scripts/session_action.py"
+sys.path.insert(0,str(PATH.parent))
 SPEC = importlib.util.spec_from_file_location("session_action", PATH)
 assert SPEC is not None and SPEC.loader is not None
 session = importlib.util.module_from_spec(SPEC)
@@ -66,6 +68,68 @@ class SessionProtocolTests(unittest.TestCase):
             with mock.patch.dict(os.environ, changed, clear=True):
                 with self.subTest(name=name, value=value), self.assertRaises(ValueError):
                     session.configuration()
+
+    @unittest.skipUnless(os.name == "posix", "Web Session private POSIX files")
+    def test_tunnel_credentials_use_oidc_and_private_token_file(self):
+        import contextlib
+        import io
+        import stat
+        with tempfile.TemporaryDirectory() as path:
+            env = {**self.settings(), "RUNNER_TEMP": path, "GITHUB_WORKFLOW": "chrome",
+                   "DURATION_MINUTES": "7"}
+            token = "fixture-native-connector-token"
+            reply = _MemoryReply({"result": "tunnel_credentials",
+                                  "origin": "https://chrome.sessions.example.invalid", "token": token})
+            stdout = io.StringIO()
+            with mock.patch.dict(os.environ, env, clear=True), \
+                 mock.patch.object(session, "session_deadline", return_value=10**10), \
+                 mock.patch.object(session, "github_token", return_value="signed-jwt"), \
+                 mock.patch.object(session.OPENER, "open", return_value=reply) as opening, \
+                 contextlib.redirect_stdout(stdout):
+                session.prepare_tunnel_credentials()
+                request = opening.call_args.args[0]
+                self.assertEqual(request.full_url, "https://example.test/github/action/tunnel")
+                self.assertEqual(json.loads(request.data), {"attemptId": ATTEMPT, "durationMinutes": 7})
+                self.assertEqual(request.get_header("Authorization"), "Bearer signed-jwt")
+                with self.assertRaisesRegex(ValueError, "already_prepared"):
+                    session.prepare_tunnel_credentials()
+                self.assertEqual(opening.call_count, 1)
+            root = Path(path) / "session-tunnel-credentials"
+            self.assertEqual(stat.S_IMODE(root.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE((root / "token").stat().st_mode), 0o600)
+            self.assertEqual((root / "token").read_text(), token + "\n")
+            self.assertEqual((root / "origin").read_text(), "https://chrome.sessions.example.invalid\n")
+            self.assertNotIn(token, stdout.getvalue())
+
+    @unittest.skipUnless(os.name == "posix", "Web Session private POSIX files")
+    def test_tunnel_credentials_reject_wrong_service_response_and_expired_job(self):
+        with tempfile.TemporaryDirectory() as path:
+            env = {**self.settings(), "RUNNER_TEMP": path, "GITHUB_WORKFLOW": "ubuntu",
+                   "DURATION_MINUTES": "7"}
+            origin = "https://ubuntu.sessions.example.invalid"
+            data = {"result": "tunnel_credentials", "origin": origin, "token": "fixture"}
+            with mock.patch.dict(os.environ, env, clear=True), \
+                 mock.patch.object(session, "session_deadline", return_value=10**10), \
+                 mock.patch.object(session, "github_token", return_value="signed-jwt"):
+                for change in [{"origin": "https://chrome.sessions.example.invalid"},
+                               {"origin": "https://ubuntu.trycloudflare.com"},
+                               {"origin": origin + "/evil"}, {"token": "bad\nsecret"},
+                               {"unexpected": True}]:
+                    with self.subTest(change=change), \
+                         mock.patch.object(session.OPENER, "open", return_value=_MemoryReply({**data, **change})):
+                        with self.assertRaisesRegex(ValueError, "credential_unavailable"):
+                            session.prepare_tunnel_credentials()
+                    self.assertFalse((Path(path) / "session-tunnel-credentials").exists())
+                with mock.patch.object(session, "session_deadline", return_value=0), \
+                     mock.patch.object(session.OPENER, "open") as opening:
+                    with self.assertRaisesRegex(ValueError, "session_expired"):
+                        session.prepare_tunnel_credentials()
+                    opening.assert_not_called()
+                os.environ["GITHUB_WORKFLOW"] = "media-download"
+                with mock.patch.object(session.OPENER, "open") as opening:
+                    with self.assertRaisesRegex(ValueError, "service_invalid"):
+                        session.prepare_tunnel_credentials()
+                    opening.assert_not_called()
 
     def test_signed_result_uses_shared_bounded_private_receipt(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -570,23 +634,30 @@ class SessionProtocolTests(unittest.TestCase):
                 self.assertEqual(session.signed_status_payload(ATTEMPT, "ready"),
                                  {"attemptId": ATTEMPT, "deadlineAt": 1480000})
 
-    def test_signed_ready_attaches_only_the_verified_temporary_web_url(self):
+    @unittest.skipUnless(os.name == "posix", "Web Session private POSIX files")
+    def test_signed_ready_attaches_only_the_verified_fixed_web_url(self):
         with tempfile.TemporaryDirectory() as path:
             settings = self.settings()
             settings["RUNNER_TEMP"] = path
+            settings["GITHUB_WORKFLOW"] = "chrome"
+            settings["DURATION_MINUTES"] = "7"
+            credentials = Path(path)/"session-tunnel-credentials"
+            credentials.mkdir(mode=0o700)
+            url = "https://chrome.sessions.example.invalid"
+            for name,value in (("origin",url),("token","fixture")):
+                file=credentials/name;file.write_text(value+"\n");file.chmod(0o600)
             locator = Path(path) / "session-tunnel-url"
-            with mock.patch.dict(os.environ, settings, clear=True):
+            with mock.patch.dict(os.environ, settings, clear=True), mock.patch.object(session,"recorded_start",return_value=1000):
                 self.assertEqual(session.signed_status_payload(ATTEMPT, "claim"),
                                  {"attemptId": ATTEMPT})
                 self.assertEqual(session.signed_status_payload(ATTEMPT, "ready"),
-                                 {"attemptId": ATTEMPT})
-                url = "https://example-temp-session.trycloudflare.com"
+                                 {"attemptId": ATTEMPT, "durationMinutes": 7, "deadlineAt": 1420000})
                 locator.write_text(url + "\n", encoding="ascii")
                 self.assertEqual(session.signed_status_payload(ATTEMPT, "ready"),
-                                 {"attemptId": ATTEMPT, "sessionUrl": url})
+                                 {"attemptId": ATTEMPT, "durationMinutes": 7, "deadlineAt": 1420000, "sessionUrl": url})
                 self.assertEqual(session.signed_status_payload(ATTEMPT, "claim"),
                                  {"attemptId": ATTEMPT})
-                for invalid in ["http://example.trycloudflare.com",
+                for invalid in ["https://code-server.sessions.example.invalid","https://chrome.other.example.invalid","http://example.trycloudflare.com",
                                 "https://example.trycloudflare.com.evil.org",
                                 "https://example.trycloudflare.com/?token=bad",
                                 "https://127.0.0.1/"]:

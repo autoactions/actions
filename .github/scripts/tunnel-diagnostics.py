@@ -3,7 +3,7 @@ import os, re
 from pathlib import Path
 log = Path(os.environ["RUNNER_TEMP"]) / "session-tunnel.log"
 if not log.is_file():
-    print("Quick Tunnel diagnostic: no process log")
+    print("Named Tunnel diagnostic: no process log")
     raise SystemExit(0)
 lines = log.read_text(errors="replace").splitlines()
 errors = [line for line in lines if re.search(r"\b(ERR|ERROR|FTL|FATAL)\b|failed|error|panic", line, re.I)]
@@ -15,11 +15,11 @@ for line in errors[-12:]:
         ("network", r"connection refused|connection reset|unreachable|dial tcp"),
         ("timeout", r"timed? ?out|deadline exceeded"),
         ("tls", r"x509|certificate|handshake|tls"),
-        ("provider_response", r"failed to request|quick tunnel|unexpected status|bad gateway"),
+        ("provider_response", r"failed to request|unexpected status|bad gateway"),
         ("unsupported_option", r"flag provided|unknown flag|not defined"),
         ("parse_error", r"invalid character|cannot unmarshal|unexpected end of json"),
     ] if re.search(pattern, line, re.I)]
     codes = sorted(set(re.findall(r"\b(?:4\d\d|5\d\d)\b", line)))
     if categories or codes:
-        print("Quick Tunnel diagnostic:", ",".join(categories) or "unclassified", "HTTP/status candidates:", ",".join(codes) or "none")
-print("Quick Tunnel log lines:", len(lines), "error lines:", len(errors))
+        print("Named Tunnel diagnostic:", ",".join(categories) or "unclassified", "HTTP/status candidates:", ",".join(codes) or "none")
+print("Named Tunnel log lines:", len(lines), "error lines:", len(errors))

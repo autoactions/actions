@@ -362,6 +362,14 @@ class ManualBrowser:
                 any(type(identity[k]) is not int or identity[k] <= 0 for k in ("run_id", "run_attempt", "deadline")) or
                 not time.time() < identity["deadline"] <= time.time() + 300 * 60):
             raise ValueError("invalid parent Session identity or deadline")
+        # The reviewed fixed parent has prepared this credential after SSH
+        # Ready. A missing credential affects only the optional GUI.
+        from session_tunnel import credential_origin
+        credentials = self.root.parent.parent / "session-tunnel-credentials"
+        try:
+            credential_origin(credentials, "ubuntu")
+        except (OSError, ValueError):
+            raise ValueError("Named Tunnel credential unavailable; SSH and local browser remain available") from None
         # Keep the existing local lifecycle lock only for preparation; the
         # managed service then owns the shared Gate and Tunnel process group.
         with (self.root.parent / "browser-gui.lock").open("a") as stream:
@@ -372,6 +380,7 @@ class ManualBrowser:
         os.execve("/usr/bin/bash", ["bash", str(tools / "start-tunnel.sh")], {
             "PATH": "/usr/bin:/bin", "RUNNER_TEMP": str(directory),
             "SESSION_SERVICE": "ubuntu-browser", "SESSION_BROWSER_GUI_PORT": str(info["port"]),
+            "SESSION_TUNNEL_CREDENTIALS": str(credentials),
             "ATTEMPT_ID": identity["attempt_id"], "GITHUB_RUN_ID": str(identity["run_id"]),
             "GITHUB_RUN_ATTEMPT": str(identity["run_attempt"]),
             "SESSION_BROWSER_PARENT_DEADLINE": str(identity["deadline"]),

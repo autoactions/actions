@@ -128,7 +128,8 @@ def signed_status_payload(attempt, stage):
         if not locator.is_file() or locator.stat().st_size > 180:
             raise SafeProtocolError("session_locator_invalid")
         value = locator.read_text(encoding="ascii").strip()
-        if not re.fullmatch(r"https://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com/?", value):
+        from session_tunnel import credential_origin
+        if value != credential_origin(temp / "session-tunnel-credentials", os.getenv("GITHUB_WORKFLOW", "")):
             raise SafeProtocolError("session_locator_invalid")
         payload["sessionUrl"] = value
     return payload
@@ -178,6 +179,69 @@ def assert_status(stage):
         time.sleep(5)
     raise ValueError("signed " + stage + " unavailable")
 
+
+
+def prepare_tunnel_credentials():
+    """Read only the connector credential for the current claimed Session."""
+    service = os.getenv("GITHUB_WORKFLOW", "")
+    if service not in ("chrome", "code-server", "openlist", "ubuntu"):
+        raise SafeProtocolError("tunnel_service_invalid")
+    attempt, audience, claim = configuration()
+    duration = session_duration_minutes()
+    if session_deadline() <= time.time():
+        raise SafeProtocolError("tunnel_session_expired")
+    target = pathlib.Path(os.environ["RUNNER_TEMP"]).resolve(strict=True) / "session-tunnel-credentials"
+    if os.path.lexists(target):
+        raise SafeProtocolError("tunnel_credentials_already_prepared")
+    request = urllib.request.Request(
+        claim[:-len("/claim")] + "/tunnel", method="POST",
+        data=json.dumps({"attemptId": attempt, "durationMinutes": duration}).encode("ascii"),
+        headers={"Authorization": "Bearer " + github_token(audience),
+                 "Content-Type": "application/json"},
+    )
+    try:
+        with OPENER.open(request, timeout=25) as response:
+            raw = response.read(16385)
+            if response.status != 200 or len(raw) > 16384:
+                raise ValueError("invalid response")
+        data = json.loads(raw)
+        if type(data) is not dict or set(data) != {"result", "origin", "token"} or data["result"] != "tunnel_credentials":
+            raise ValueError("invalid response")
+        origin, token = data["origin"], data["token"]
+        from session_tunnel import valid_origin
+        if (not valid_origin(origin, service) or
+                not isinstance(token, str) or not 1 <= len(token) <= 8192 or
+                not token.isascii() or any(ord(c) <= 32 or ord(c) >= 127 for c in token)):
+            raise ValueError("invalid credential")
+    except urllib.error.HTTPError as failure:
+        code = failure.code
+        try:
+            reason = json.loads(failure.read(257)).get("result", "")
+            if not isinstance(reason, str) or not re.fullmatch(
+                    r"tunnel_(?:access_denied|unconfigured|physical_unconfirmed|missing|conflict|configuration_mismatch|list_(?:rate_limited|unavailable|denied|failed|invalid|incomplete)|token_(?:rate_limited|unavailable|denied|failed|invalid))", reason):
+                reason = ""
+        except Exception:
+            reason = ""
+        finally:
+            failure.close()
+        raise SafeProtocolError(reason or "tunnel_request_http_" + str(code)) from None
+    except Exception:
+        raise SafeProtocolError("tunnel_credential_unavailable") from None
+    if session_deadline() <= time.time():
+        raise SafeProtocolError("tunnel_session_expired")
+    target.mkdir(mode=0o700)
+    try:
+        for name, value in (("token", token), ("origin", origin)):
+            fd = os.open(target / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                         getattr(os, "O_NOFOLLOW", 0), 0o600)
+            with os.fdopen(fd, "w", encoding="ascii") as output:
+                output.write(value + "\n")
+    except Exception:
+        for name in ("token", "origin"):
+            (target / name).unlink(missing_ok=True)
+        target.rmdir()
+        raise SafeProtocolError("tunnel_credential_file_failed") from None
+    print("Named Tunnel connector credential prepared")
 
 def submit_result():
     """Submit one bounded, signed Task receipt without replaying an uncertain POST."""
@@ -321,7 +385,7 @@ def hold():
 def main():
     try:
         if len(sys.argv) != 2:
-            raise ValueError("expected start, claim, ready, hold, or result")
+            raise ValueError("expected start, claim, ready, hold, tunnel, or result")
         mode = sys.argv[1]
         if mode == "start":
             start()
@@ -332,6 +396,8 @@ def main():
             mark_ready()
         elif mode == "hold":
             hold()
+        elif mode == "tunnel":
+            prepare_tunnel_credentials()
         elif mode == "result":
             submit_result()
         else:

@@ -19,10 +19,11 @@ import urllib.parse
 from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[1] / ".github/scripts/web_session_gate.py"
+sys.path.insert(0,str(SCRIPT.parent))
 spec = importlib.util.spec_from_file_location("web_session_gate", SCRIPT)
 gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)
-ORIGIN = "https://fixture.trycloudflare.com"
+ORIGIN = "https://code-server.sessions.example.invalid"
 HOST = ORIGIN[8:]
 ATTEMPT = "123e4567-e89b-42d3-a456-426614174000"
 
@@ -91,29 +92,40 @@ class GateTests(unittest.TestCase):
             (root/"origin").write_text(ORIGIN)
             (root/"service").write_text("code-server")
             (root/"ready").touch()
+            (root/"instance").write_text("a"*32)
             (root.parent/"session-tunnel-url").write_text(ORIGIN)
             tunnel=mock.Mock(return_value=123)
             def local(port,host):
                 return (302,"/_session/login") if port==gate.GATE_PORT else (200,None)
-            with mock.patch.dict(sys.modules,{"session_tunnel":SimpleNamespace(tunnel_pid=tunnel)}), \
+            with mock.patch.dict(sys.modules,{"session_tunnel":SimpleNamespace(tunnel_pid=tunnel,valid_origin=__import__("session_tunnel").valid_origin)}), \
                  mock.patch.object(gate,"probe_local",side_effect=local) as health, \
-                 mock.patch.object(gate,"probe_public",return_value=(302,"/_session/login")) as public:
+                 mock.patch.object(gate,"probe_public",return_value=True) as public:
                 gate.check(root)
-                public.assert_called_once_with(ORIGIN)
+                public.assert_called_once_with(ORIGIN,"a"*32)
                 tunnel.return_value=None
                 with self.assertRaisesRegex(ValueError,"tunnel"):gate.check(root)
                 tunnel.return_value=123
                 health.side_effect=lambda port,host: (302,"/_session/login") if port==gate.GATE_PORT else (503,None)
                 with self.assertRaisesRegex(ValueError,"upstream"):gate.check(root)
                 health.side_effect=local
-                public.return_value=(502,None)
+                public.return_value=False
                 with self.assertRaisesRegex(ValueError,"public"):gate.check(root)
-                public.return_value=(302,"/_session/login")
+                public.return_value=True
                 tunnel.side_effect=[123,None]
                 with self.assertRaisesRegex(ValueError,"changed"):gate.check(root)
                 tunnel.side_effect=None
                 (root.parent/"session-tunnel-url").write_text("https://other.trycloudflare.com")
                 with self.assertRaisesRegex(ValueError,"tunnel"):gate.check(root)
+
+    def test_public_redirect_requires_current_instance_marker(self):
+        response=mock.Mock(status=302)
+        connection=mock.Mock()
+        connection.getresponse.return_value=response
+        with mock.patch.object(gate.http.client,"HTTPSConnection",return_value=connection):
+            for marker,expected in [("a"*32,True),("b"*32,False),(None,False)]:
+                response.getheader.side_effect=lambda key: {
+                    "Location":"/_session/login","X-Session-Instance":marker}.get(key)
+                self.assertEqual(gate.probe_public(ORIGIN,"a"*32),expected)
 
     @unittest.skipUnless(sys.platform == "linux", "Linux /proc and pidfd ownership test")
     def test_cleanup_does_not_signal_unowned_process(self):
@@ -244,7 +256,7 @@ class ProxyTests(unittest.TestCase):
         try:
             with tempfile.TemporaryDirectory() as td:
                 with socket.socket() as s:s.bind(("127.0.0.1",0));port=s.getsockname()[1]
-                (Path(td)/"nginx.conf").write_text(gate.proxy_config(port,auth.server_port,backend.server_port))
+                (Path(td)/"nginx.conf").write_text(gate.proxy_config(port,auth.server_port,backend.server_port,"a"*32))
                 command=["/usr/sbin/nginx","-p",td+"/","-c","nginx.conf"]
                 subprocess.run(command+["-t"],check=True,capture_output=True,timeout=5)
                 p=subprocess.Popen(command+["-g","daemon off;"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -259,7 +271,9 @@ class ProxyTests(unittest.TestCase):
                         try:request("GET");break
                         except OSError:time.sleep(.1)
                     else:self.fail("proxy not ready")
-                    self.assertEqual(request("GET")[0],302)
+                    st,headers,_=request("GET")
+                    self.assertEqual(st,302)
+                    self.assertEqual(dict(headers)["X-Session-Instance"],"a"*32)
                     self.assertEqual(request("GET","/_session/auth")[0],404)
                     self.assertEqual(request("POST",headers={"Origin":ORIGIN})[0],401)
                     self.assertEqual(request("GET",headers={"Upgrade":"websocket","Origin":ORIGIN})[0],401)
@@ -392,7 +406,7 @@ class ManagedGateTests(unittest.TestCase):
             self.assertFalse(root.exists())
 
     @unittest.skipUnless(Path("/usr/sbin/nginx").is_file(), "Nginx required")
-    def test_managed_gate_uses_dynamic_ports_and_exits_with_parent_deadline(self):
+    def test_managed_gate_uses_fixed_outer_port_and_exits_with_parent_deadline(self):
         backend=http.server.ThreadingHTTPServer(("127.0.0.1",0),Echo)
         backend.daemon_threads=True
         threading.Thread(target=backend.serve_forever,daemon=True).start()
@@ -412,9 +426,11 @@ class ManagedGateTests(unittest.TestCase):
                         time.sleep(.05)
                     else:self.fail("managed gate not ready")
                     port=gate.gate_port(root)
+                    self.assertEqual(port,gate.GATE_PORT)
                     self.assertNotEqual(port,backend.server_port)
-                    gate.publish_origin(root,ORIGIN)
-                    self.assertEqual(gate.check_local(root),ORIGIN)
+                    origin="https://ubuntu.sessions.example.invalid"
+                    gate.publish_origin(root,origin)
+                    self.assertEqual(gate.check_local(root),origin)
                     self.assertEqual(os.getpgid(int((root/"nginx.pid").read_text())),proc.pid)
                     self.assertEqual(proc.wait(timeout=8),0)
                     self.assertFalse((root/"ready").exists())

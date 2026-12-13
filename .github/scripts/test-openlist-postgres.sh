@@ -117,6 +117,17 @@ reject tls_verification_failed
 export OPENLIST_DATABASE_URI="$saved_uri"
 bash .github/scripts/start-openlist.sh >"$tmp/startup.log" 2>&1 || { cat "$tmp/startup.log"; exit 1; }
 cat "$tmp/startup.log"
+# The pinned native container must observe the exact unique public-read
+# probe; no live tunnel or real account credential is needed in CI.
+PYTHONPATH=.github/scripts python3 - <<'PROBE'
+import http.client
+from unittest.mock import patch
+from session_tunnel import openlist_instance_ready
+with patch("http.client.HTTPSConnection", side_effect=lambda *a, **kw:
+           http.client.HTTPConnection("127.0.0.1",5244,timeout=4)):
+    assert openlist_instance_ready("https://openlist.sessions.example.invalid")
+print("OpenList current native instance proof passed")
+PROBE
 for stage in 'OpenList config and PostgreSQL preflight' 'OpenList pinned image acquisition' 'OpenList container launch' 'OpenList local HTTP readiness' 'OpenList admin login verification'; do
   grep -Eq "^$stage: [0-9]+s$" "$tmp/startup.log"
 done

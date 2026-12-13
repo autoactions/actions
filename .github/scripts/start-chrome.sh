@@ -6,7 +6,7 @@ if [[ "${1:-}" == image ]]; then
   exit 0
 fi
 # The Chrome GUI is bound to loopback; only the reviewed Clerk Session gate
-# may expose it through the temporary Quick Tunnel.
+# may expose it through the Named Tunnel.
 # Reuse the original tsvc web-accessible Chrome image, pinned by immutable digest.
 startup_started=$SECONDS
 config="$RUNNER_TEMP/chrome-config"

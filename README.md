@@ -232,7 +232,7 @@ After the signed Claim, Chrome downloads its pinned Docker image and verified
 cloudflared binary concurrently. The GUI
 waits for the image; the Clerk-gated Tunnel waits for the
 binary and local GUI, then Ready still requires the HTTPS access check.
-Startup logs report download, verification, locator, observed connection registration
+Startup logs report download, verification, observed connection registration
 and HTTPS readiness timing
 without printing the locator or email. Preparation failure prevents Ready;
 there is no background prewarming between Sessions.
@@ -240,7 +240,7 @@ there is no background prewarming between Sessions.
 ### code-server and independent Chrome web authentication (Spec #1172)
 
 Code-server and independent Chrome now share a loopback Nginx authentication
-gateway through an ordinary Quick Tunnel. Both backends remain loopback-only.
+gateway through the service-specific Named Tunnel. Both backends remain loopback-only.
 The canonical Clerk Owner page and one-time server-side PKCE redemption bind
 the browser session to the exact signed Ready origin, physical Attempt and
 frozen duration. There is no new long-lived key or credential passed to the
@@ -248,14 +248,16 @@ browser or editor. Anonymous HTTP receives the login route; anonymous unsafe
 requests and WebSocket upgrades are denied. The gate lifetime is bounded by
 the original job deadline and the verified admission deadline. Startup or
 authorization failure never falls back to public access. Signed Ready rechecks
-the actual backend, local gate, owned Tunnel process and public HTTPS login
+the actual backend, local gate, owned Tunnel process and current-instance public HTTPS login
 route after optional CLI preparation. A browser with an outstanding challenge
 can retry without extending its expiry or allocating another slot; excess
 new challenges receive a bounded retry hint. Cleanup confirms the owned Nginx
 process group even after supervisor failure and retains an unconfirmed receipt.
 
+Each Web Session receives its own connector credential and fixed origin from Workflow via the existing OIDC Claim. The connector uses a private token file, removed during Job cleanup; the account management credential never enters this repository. OpenList proves its current instance with a unique public read correlated to its native container access log (no login token). The Ubuntu GUI uses the parent-private credential; an unavailable GUI does not prevent SSH or RCA.
+
 Compatible Workflow and RCA Workers are required before executor synchronization; source merge alone is not production authorization.
-The fixed Ubuntu on-demand browser uses the same Clerk gate with a live RCA-owned GUI generation and the original parent Session deadline. A compatible RCA Agent and both Workers must be available before executor synchronization. Existing staged OTP sessions are unchanged; retire the actual OWNER_EMAIL variable only after all consumers pass production acceptance.
+The fixed Ubuntu on-demand browser uses the same Clerk gate with a live RCA-owned GUI generation and the original parent Session deadline. The immutable stable Latest RCA Agent must contain the fixed-origin support before synchronizing the executor; verify its exact source and five-platform Release through the existing Agent publication workflow. The default Ubuntu Session still selects stable Latest. Deploy compatible Workflow and RCA Workers and configure the Named Tunnels before executor synchronization. Verify actual Open/Ready/Close/reopen, same origin with new GUI generation, Clerk authentication and independent SSH after the cutover. Existing staged OTP sessions are unchanged; retire the actual OWNER_EMAIL variable only after all consumers pass production acceptance.
 
 ### Ubuntu and Windows startup
 
