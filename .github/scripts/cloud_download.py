@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""OpenList native download with per-URL ownership and verified final copy."""
+"""Native offline submission and verified aria2 file delivery."""
 from __future__ import annotations
 
 import hashlib
@@ -9,15 +9,17 @@ from pathlib import Path, PurePosixPath
 import re
 import sys
 import subprocess
-import stat
 import time
 from urllib.parse import urlsplit, parse_qs
 
 from openlist_api import (
     OpenListAPI, TransferError, UUID, TOKEN_FILE, OPERATION_BUDGET,
-    child_path, valid_path, storage_for_path, read_private_token, wait_task,
-    hash_info, stream_hash, integrity, verify_target_after_source_removal,
+    child_path, valid_path, storage_for_path, read_private_token, wait_task, task_info,
+    verify_target_after_source_removal,
 )
+
+from cloud_transfer import (CloudReceipt, list_entries, remote_tree, task_ids,
+    ensure_directory, verify_evidence, copy_file, remove_owned, deliver_tree, finish_failure)
 
 TOOLS = {"aria2": {"http", "https", "ftp", "magnet"},
          "PikPak": {"http", "https", "magnet"},
@@ -25,63 +27,6 @@ TOOLS = {"aria2": {"http", "https", "ftp", "magnet"},
 TASK_ID = re.compile(r"[A-Za-z0-9_-]{1,256}")
 POLL_INTERVAL = 2
 CONTAINER_TEMP = PurePosixPath("/opt/openlist/data/temp/aria2")
-
-
-class CloudReceipt:
-    result_file_name = "cloud-download-result.json"
-
-    def __init__(self, attempt_id: str):
-        temp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
-        self.path = temp / self.result_file_name
-        self.value: dict = {
-            "attempt_id": attempt_id,
-            "status": "running",
-            "stage": "input_validation",
-        }
-        self._write(initial=True)
-        self._checkpoint()
-
-    def _write(self, initial: bool = False):
-        data = json.dumps(self.value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        if len(data) > 3500:
-            raise TransferError(self.value.get("stage", "receipt"), "receipt_too_large")
-        if initial:
-            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-            fd = os.open(self.path, flags, 0o600)
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(data)
-                handle.flush()
-                os.fsync(handle.fileno())
-            return
-        temp = self.path.with_name(self.path.name + ".tmp")
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(temp, flags, 0o600)
-        try:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(data)
-                handle.flush()
-                os.fsync(handle.fileno())
-            st = self.path.lstat()
-            current_uid = getattr(os, "getuid", None)
-            owner_matches = current_uid is None or getattr(st, "st_uid", None) == current_uid()
-            private_mode = os.name == "nt" or stat.S_IMODE(st.st_mode) == 0o600
-            if not (stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and owner_matches
-                    and private_mode):
-                raise TransferError(self.value.get("stage", "receipt"), "receipt_file_invalid")
-            os.replace(temp, self.path)
-        finally:
-            temp.unlink(missing_ok=True)
-
-    def update(self, **fields):
-        self.value.update(fields)
-        self._write()
-        self._checkpoint()
-
-    def _checkpoint(self):
-        # This receipt contains only bounded counts, stable task identities,
-        # phase and fixed reason codes; never URLs or remote paths.
-        print("Cloud download checkpoint: " + json.dumps(self.value, separators=(",", ":")),
-              flush=True)
 
 
 def validate_inputs(env):
@@ -134,39 +79,6 @@ def task_inputs(env):
         raise TransferError("input_validation", "dispatch_inputs_invalid") from None
 
 
-def list_entries(api, path):
-    entries = {}
-    total = None
-    for page in range(1, 1001):
-        items, count = api.list_page(path, page)
-        if total is not None and total != count:
-            raise TransferError("file_inspection", "listing_changed")
-        total = count
-        for item in items:
-            name = item["name"]
-            child_path(path, name)
-            if name in entries or type(item.get("is_dir")) is not bool:
-                raise TransferError("file_inspection", "listing_ambiguous")
-            entries[name] = item["is_dir"]
-        if len(entries) == total:
-            return entries
-    raise TransferError("file_inspection", "listing_page_limit")
-
-
-def remote_tree(api, directory):
-    tree = {}
-    pending = [""]
-    while pending:
-        relative = pending.pop()
-        parent = directory + ("/" + relative if relative else "")
-        for name, is_dir in list_entries(api, parent).items():
-            key = (relative + "/" if relative else "") + name
-            tree[key] = is_dir
-            if is_dir:
-                pending.append(key)
-    return tree
-
-
 def local_tree(root):
     tree = {}
     pending = [root]
@@ -197,15 +109,6 @@ def tasks(api, kind):
                 raise TransferError("task_poll", "task_listing_invalid", "unknown")
             result[item["id"]] = item
     return list(result.values())
-
-
-def task_ids(data, expected):
-    items = data.get("tasks") if type(data) is dict else None
-    if (type(items) is not list or len(items) != expected or
-            any(type(i) is not dict or not isinstance(i.get("id"), str)
-                or not TASK_ID.fullmatch(i["id"]) for i in items)):
-        raise TransferError("task_submit", "task_identity_unavailable", "unknown")
-    return [i["id"] for i in items]
 
 
 def mkdir_new(api, directory):
@@ -287,15 +190,6 @@ def wait_aria2_transfer(api, stage, mount, deadline, receipt, magnet=False):
     raise TransferError("transfer_wait", "operation_deadline", "unknown")
 
 
-def ensure_directory(api, directory):
-    parent, name = directory.rsplit("/", 1)
-    existing = api.find_name(parent or "/", name)
-    if existing is None:
-        api.call("/api/fs/mkdir", method="POST", payload={"path": directory})
-    elif existing.get("is_dir") is not True:
-        raise TransferError("destination_preflight", "destination_name_conflict")
-
-
 def local_evidence(file, deadline):
     digest = hashlib.sha256()
     size = 0
@@ -311,77 +205,6 @@ def local_evidence(file, deadline):
     return {"algorithm": "sha256", "digest": digest.hexdigest(), "size": size}
 
 
-def verify_evidence(meta, evidence, deadline):
-    if meta.get("size") != evidence["size"]:
-        raise TransferError("integrity_check", "size_mismatch")
-    algorithm = evidence["algorithm"]
-    digest = hash_info(meta).get(algorithm)
-    if digest is None:
-        url = meta.get("raw_url")
-        if not isinstance(url, str) or not url:
-            raise TransferError("integrity_check", "download_url_unavailable")
-        digest = stream_hash(url, meta["size"], deadline, algorithm)
-    if digest != evidence["digest"]:
-        raise TransferError("integrity_check", "content_hash_mismatch")
-
-
-def copy_file(api, source, target, evidence, deadline, receipt):
-    source_dir, name = source.rsplit("/", 1)
-    target_dir = target.rsplit("/", 1)[0]
-    src = api.get_file(source)
-    existing = api.find_name(target_dir, name)
-    if existing is not None and existing.get("is_dir") is not False:
-        raise TransferError("destination_preflight", "destination_name_conflict")
-    if existing is None:
-        receipt.update(stage="copy_submit", status="unknown", copy_task_id=None, copy_reconciled=False)
-        # A lost response may still have created a copy. Read back, never replay.
-        try:
-            # No retry on an ambiguous response, even if the file later appears.
-            data = api.call("/api/fs/copy", method="POST", payload={
-                "src_dir": source_dir, "dst_dir": target_dir, "names": [name],
-                "overwrite": False, "skip_existing": False, "merge": False,
-            })
-            if type(data) is not dict:
-                raise TransferError("copy_submit", "copy_response_invalid", "unknown")
-            if data.get("tasks") is not None:
-                copy_id, = task_ids(data, 1)
-                receipt.update(stage="copy_wait", status="running", copy_task_id=copy_id)
-                wait_task(api, "copy", copy_id, deadline)
-            elif data.get("message") != "Copy operations completed immediately":
-                raise TransferError("copy_submit", "copy_response_invalid", "unknown")
-        except TransferError as exc:
-            if receipt.value["status"] == "unknown" or exc.status == "unknown":
-                try:
-                    observed = api.get_file(target)
-                    if evidence is not None:
-                        verify_evidence(observed, evidence, deadline)
-                    else:
-                        integrity(api, source, target, src, observed, deadline)
-                    receipt.update(copy_reconciled=True)
-                except Exception:
-                    pass
-                raise TransferError("copy_submit", "copy_outcome_unconfirmed", "unknown") from None
-            raise
-    dst = api.get_file(target)
-    if evidence is not None:
-        verify_evidence(dst, evidence, deadline)
-    else:
-        evidence = integrity(api, source, target, src, dst, deadline)
-    receipt.update(stage="target_verified", status="running",
-                   verified_files=receipt.value["verified_files"] + 1)
-    return dst, evidence
-
-
-def remove_owned(api, parent, name):
-    # Read-only reconciliation of a lost deletion response; no retry.
-    try:
-        api.call("/api/fs/remove", method="POST", payload={"dir": parent, "names": [name]})
-    except TransferError:
-        pass
-    if api.find_name(parent, name) is not None:
-        raise TransferError("source_cleanup", "source_removal_unconfirmed", "unknown")
-
-
 def choose_source(api, destination, tool):
     storages = api.storages()
     mount, driver = storage_for_path(storages, destination)
@@ -390,12 +213,7 @@ def choose_source(api, destination, tool):
     native_driver = {"PikPak": "pikpak", "115 Open": "115open"}[tool]
     if driver == native_driver:
         return destination, mount
-    candidates = [s["mount_path"] for s in storages
-                  if s.get("driver") == tool and not s.get("disabled")
-                  and s.get("status") == "work" and valid_path(s.get("mount_path"))]
-    if len(candidates) != 1:
-        raise TransferError("storage_validation", native_driver + "_source_unavailable_or_ambiguous")
-    return candidates[0], candidates[0]
+    raise TransferError("storage_validation", "native_tool_destination_mismatch")
 
 
 def probe_aria2(api, deadline):
@@ -427,11 +245,149 @@ def probe_aria2(api, deadline):
     raise TransferError("download_preflight", "aria2_rpc_unavailable")
 
 
+# OpenList v4.2.6 exposes 115 Open's phase-specific SDK status strings.
+# PikPak only exposes the provider's arbitrary Message, not Phase.
+# DownloadTask.Update writes that message before the task manager records
+# failure, so even an empty message with Running and no error is ambiguous.
+# A completed, succeeded native task is positive evidence; an ambiguous
+# PikPak task is Unknown at the deadline, never accepted from a prefix.
+NATIVE_ACCEPTANCE_BUDGET = 60
+_115_ACCEPTED = {
+    "[115 Open]: Ready to start offline download",
+    "[115 Open]: Offline task downloading",
+    "[115 Open]: Offline download completed",
+}
+
+
+def native_observation(info, tool, expected_name):
+    if info.get("name") != expected_name:
+        return "unknown"
+    status = info.get("status")
+    if not isinstance(status, str):
+        return "unknown"
+    if tool == "115 Open" and status == "[115 Open]: Offline download failed":
+        return "rejected"
+    if tool == "PikPak" and status == "[PikPak]: the task has been deleted":
+        return "unknown"
+    if info["state"] in (4, 7):
+        # A terminal local failure may be a lost provider response, not a
+        # provider rejection. Only the explicit remote-failure projection
+        # produced by Update is evidence of rejection.
+        if (tool == "PikPak" and info["state"] == 7
+                and status.startswith("[PikPak]: ")
+                and info.get("error") == f'failed to download {info.get("id")}, error: {status[len("[PikPak]: "):]}'):
+            return "rejected"
+        return "unknown"
+    if info["state"] not in (1, 2) or info.get("error") != "":
+        return None
+    if tool == "115 Open" and status in _115_ACCEPTED:
+        return "accepted"
+    if (tool == "PikPak" and info["state"] == 2
+            and status == "offline download completed, maybe transferring"):
+        # Pinned Run falls through the case-sensitive "Pikpak" check and
+        # writes this completion status only after Update succeeds.
+        return "accepted"
+    return None
+
+
+def submit_native(api, urls, destination, tool, receipt):
+    deadline = time.monotonic() + NATIVE_ACCEPTANCE_BUDGET
+    counts = {"accepted": 0, "rejected": 0, "unknown": 0, "not_submitted": 0}
+    pending = {}
+    uncertain_urls = set()
+
+    def record(index, task_id, outcome):
+        counts[outcome] += 1
+        receipt.update(stage="native_acceptance", status="running",
+                       url_index=index, download_task_id=task_id,
+                       accepted_urls=counts["accepted"],
+                       rejected_urls=counts["rejected"],
+                       unknown_urls=counts["unknown"],
+                       not_submitted_urls=counts["not_submitted"])
+
+    for index, url in enumerate(urls, 1):
+        if time.monotonic() >= deadline:
+            # The remainder has not reached AddURL. Record it once, rather
+            # than spend unbounded time writing individual checkpoints.
+            counts["not_submitted"] += len(urls) - index
+            record(index, None, "not_submitted")
+            break
+        if url in uncertain_urls:
+            record(index, None, "not_submitted")
+            continue
+        receipt.update(stage="download_submit", status="unknown",
+                       url_index=index, download_task_id=None)
+        try:
+            data = api.call("/api/fs/add_offline_download", method="POST", payload={
+                "path": destination, "urls": [url], "tool": tool,
+                "delete_policy": "delete_never",
+            }, deadline=deadline)
+            task_id, = task_ids(data, 1)
+            if task_id in pending:
+                raise TransferError("task_submit", "task_identity_ambiguous", "unknown")
+        except TransferError as exc:
+            # The pinned handler rejects malformed/unauthorized requests
+            # before AddURL. Other failures may follow an external effect.
+            if exc.reason == "request_deadline_before_start":
+                counts["not_submitted"] += len(urls) - index
+                record(index, None, "not_submitted")
+                break
+            if getattr(exc, "api_code", None) in (400, 403):
+                record(index, None, "rejected")
+            else:
+                uncertain_urls.add(url)
+                record(index, None, "unknown")
+            continue
+        pending[task_id] = (index, f"download {url} to ({destination})")
+        receipt.update(stage="native_acceptance", status="running",
+                       download_task_id=task_id,
+                       submitted_urls=receipt.value["submitted_urls"] + 1)
+
+    while pending and time.monotonic() < deadline:
+        for task_id, (index, name) in list(pending.items()):
+            if time.monotonic() >= deadline:
+                break
+            try:
+                info = task_info(api, "offline_download", task_id, deadline=deadline)
+                if time.monotonic() >= deadline:
+                    break
+                outcome = native_observation(info, tool, name)
+            except TransferError:
+                continue  # A bounded read-only reconciliation, never AddURL again.
+            if outcome is not None:
+                record(index, task_id, outcome)
+                del pending[task_id]
+        if pending:
+            time.sleep(min(POLL_INTERVAL, max(0, deadline - time.monotonic())))
+    for task_id, (index, _) in pending.items():
+        record(index, task_id, "unknown")
+    outcome = ("submitted" if counts["accepted"] == len(urls) else
+               "partial" if counts["accepted"] else
+               "unknown" if counts["unknown"] else "failed")
+    if outcome == "submitted":
+        summary = f"已确认 {counts['accepted']} 个离线任务受理。请在网盘查看下载进度。"
+    else:
+        summary = (f"离线任务：已确认受理 {counts['accepted']}，明确拒绝 {counts['rejected']}，"
+                   f"受理未确认 {counts['unknown']}，未提交 {counts['not_submitted']}。")
+        if counts["unknown"]:
+            summary += " 请在网盘核实原任务，不要重复提交。"
+    receipt.update(stage="completed" if outcome == "submitted" else "native_acceptance",
+                   status="succeeded" if outcome == "submitted" else
+                   "unknown" if counts["unknown"] else "failed",
+                   outcome=outcome, summary=summary)
+    if outcome != "submitted":
+        raise TransferError("native_acceptance", "native_submission_unconfirmed" if counts["unknown"]
+                            else "native_submission_incomplete" if counts["not_submitted"]
+                            else "native_submission_rejected",
+                            "unknown" if counts["unknown"] else "failed")
+
+
 def run_download(api, values, receipt):
     attempt, urls, destination, tool = values
     deadline = time.monotonic() + OPERATION_BUDGET
     receipt.update(stage="preflight", tool=tool, total_urls=len(urls),
-                   submitted_urls=0, completed_urls=0, verified_files=0, cleaned_urls=0)
+                   submitted_urls=0, completed_urls=0, verified_files=0, cleaned_urls=0,
+                   accepted_urls=0, rejected_urls=0, unknown_urls=0, not_submitted_urls=0)
     api.list_page(destination, 1)
     source, mount = choose_source(api, destination, tool)
     api.list_page(source, 1)
@@ -442,6 +398,8 @@ def run_download(api, values, receipt):
         probe_aria2(api, deadline)
     elif tool not in available:
         raise TransferError("download_preflight", "native_tool_unavailable")
+    if tool != "aria2":
+        return submit_native(api, urls, destination, tool, receipt)
     batch = child_path(source, "_cloud-download-" + attempt.lower())
     receipt.update(stage="staging_create", status="unknown")
     mkdir_new(api, batch)
@@ -478,60 +436,27 @@ def run_download(api, values, receipt):
         wait_task(api, "offline_download", task_id, deadline)
         local = None
         local_hashes = {}
-        if tool == "aria2":
-            receipt.update(stage="transfer_wait")
-            local, tree, controls = wait_aria2_transfer(api, stage, mount, deadline, receipt, magnet)
-            # The native recursive transfer does not materialize empty
-            # directories. Restore only directories present in the source tree.
-            for rel, is_dir in sorted(tree.items()):
-                if is_dir:
-                    ensure_directory(api, stage + "/" + rel)
-            stage_tree = remote_tree(api, stage)
-            if (any(stage_tree.get(name) is True for name in controls)
-                    or {name: kind for name, kind in stage_tree.items() if name not in controls} != tree):
-                raise TransferError("transfer_verify", "transfer_tree_mismatch")
-            for rel, is_dir in tree.items():
-                if not is_dir:
-                    evidence = local_evidence(local / rel, deadline)
-                    verify_evidence(api.get_file(stage + "/" + rel), evidence, deadline)
-                    local_hashes[rel] = evidence
-        else:
-            tree = stage_tree = remote_tree(api, stage)
+        receipt.update(stage="transfer_wait")
+        local, tree, controls = wait_aria2_transfer(api, stage, mount, deadline, receipt, magnet)
+        # The native recursive transfer does not materialize empty
+        # directories. Restore only directories present in the source tree.
+        for rel, is_dir in sorted(tree.items()):
+            if is_dir:
+                ensure_directory(api, stage + "/" + rel)
+        stage_tree = remote_tree(api, stage)
+        if (any(stage_tree.get(name) is True for name in controls)
+                or {name: kind for name, kind in stage_tree.items() if name not in controls} != tree):
+            raise TransferError("transfer_verify", "transfer_tree_mismatch")
+        for rel, is_dir in tree.items():
+            if not is_dir:
+                evidence = local_evidence(local / rel, deadline)
+                verify_evidence(api.get_file(stage + "/" + rel), evidence, deadline)
+                local_hashes[rel] = evidence
         if not tree:
             raise TransferError("source_inspection", "empty_download_output")
         if source == destination and PurePosixPath(batch).name in tree:
             raise TransferError("destination_preflight", "source_destination_overlap")
-        receipt.update(stage="destination_preflight")
-        # Preflight the entire tree before any final writes for this URL.
-        missing_dirs = set()
-        for rel, is_dir in sorted(tree.items()):
-            target = destination + "/" + rel
-            parent, name = target.rsplit("/", 1)
-            if any(rel.startswith(d + "/") for d in missing_dirs):
-                continue
-            existing = api.find_name(parent, name)
-            if existing is None:
-                if is_dir:
-                    missing_dirs.add(rel)
-                continue
-            if existing.get("is_dir") is not is_dir:
-                raise TransferError("destination_preflight", "destination_name_conflict")
-            if not is_dir:
-                if rel in local_hashes:
-                    verify_evidence(api.get_file(target), local_hashes[rel], deadline)
-                else:
-                    local_hashes[rel] = integrity(api, stage + "/" + rel, target,
-                                                  api.get_file(stage + "/" + rel),
-                                                  api.get_file(target), deadline)
-        files = []
-        for rel, is_dir in sorted(tree.items()):
-            target = destination + "/" + rel
-            if is_dir:
-                ensure_directory(api, target)
-            else:
-                meta, evidence = copy_file(api, stage + "/" + rel, target,
-                                           local_hashes.get(rel), deadline, receipt)
-                files.append((target, meta, evidence))
+        files = deliver_tree(api, stage, destination, tree, local_hashes, deadline, receipt)
         verified.append((stage, stage_tree, files, task_id, receipt.value.get("local_source_id"), receipt.value.get("native_transfer_count"), receipt.value.get("transient_control_count")))
         receipt.update(stage="item_verified", completed_urls=index)
 
@@ -559,7 +484,8 @@ def run_download(api, values, receipt):
     if list_entries(api, batch):
         raise TransferError("source_cleanup", "batch_directory_not_empty", "unknown")
     remove_owned(api, source, PurePosixPath(batch).name)
-    receipt.update(stage="completed", status="succeeded")
+    receipt.update(stage="completed", status="succeeded", outcome="downloaded",
+                   summary="下载完成，目标文件已校验。")
 
 
 def main():
@@ -574,12 +500,10 @@ def main():
         return 0
     except TransferError as exc:
         status = "unknown" if receipt.value["status"] == "unknown" or exc.status == "unknown" else "failed"
-        receipt.update(status=status, reason=exc.reason,
-                       resume_condition="reconcile_original_attempt_no_replay")
+        finish_failure(receipt, exc.reason, status)
         return 1
     except Exception:
-        receipt.update(status="unknown", reason="unexpected_local_error",
-                       resume_condition="reconcile_original_attempt_no_replay")
+        finish_failure(receipt, "unexpected_local_error", "unknown")
         return 1
 
 

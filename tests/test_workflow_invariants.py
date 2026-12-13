@@ -637,6 +637,22 @@ class SessionWorkflowInvariants(unittest.TestCase):
         self.assertNotIn("CLOUD_URLS:", source)
         self.assertNotIn("CLOUD_PATH:", source)
 
+    def test_cloud_transfer_contract_and_runtime_lifecycle(self):
+        source = (ROOT / ".github/workflows/cloud-transfer.yml").read_text()
+        steps = ["session_action.py claim", "start-openlist.sh --task-runtime",
+                 "cloud_transfer.py", "session_action.py result", "stop-openlist.sh"]
+        positions = [source.index(step) for step in steps]
+        self.assertEqual(positions, sorted(positions))
+        self.assertNotIn("${{ secrets.", source[:positions[0]])
+        self.assertIn("group: openlist-persistent-database", source)
+        self.assertIn("cancel-in-progress: false", source)
+        self.assertIn("default: copy", source)
+        self.assertIn("          - move", source)
+        self.assertIn("description: Source", source)
+        self.assertIn("description: Destination", source)
+        self.assertNotIn("CLOUD_PATH:", source)
+        self.assertNotIn("CLOUD_SOURCE:", source)
+
     def test_session_duration_rules_use_native_number_transport(self):
         import json
         for name in ("ubuntu", "windows", "chrome", "code-server", "openlist"):
@@ -661,7 +677,7 @@ class SessionWorkflowInvariants(unittest.TestCase):
                      "minItems": 1},
             "path": {"minLength": 2, "pattern": "^/"},
         })
-        self.assertIn("      urls:\n        description: JSON array of download links\n        type: string", source)
+        self.assertIn("      urls:\n        description: Download links\n        type: string", source)
         self.assertIn("default: aria2", source)
         self.assertNotIn('"tool"', rules_line)
 

@@ -71,7 +71,7 @@ class OpenListAPI:
     def __init__(self, token: str):
         self.token = token
 
-    def call(self, route: str, method: str = "GET", payload=None, query=None):
+    def call(self, route: str, method: str = "GET", payload=None, query=None, *, deadline=None):
         url = BASE + route
         if query:
             url += "?" + urllib.parse.urlencode(query)
@@ -81,8 +81,14 @@ class OpenListAPI:
             headers={"Authorization": self.token, "Content-Type": "application/json",
                      "Accept": "application/json", "User-Agent": "lirtual-openlist-transfer/1.0"},
         )
+        timeout = API_TIMEOUT
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TransferError("openlist_api", "request_deadline_before_start", "unknown")
+            timeout = min(timeout, remaining)
         try:
-            with API_OPENER.open(request, timeout=API_TIMEOUT) as response:
+            with API_OPENER.open(request, timeout=timeout) as response:
                 raw = response.read(MAX_JSON_BYTES + 1)
                 if response.status != 200 or len(raw) > MAX_JSON_BYTES:
                     raise TransferError("openlist_api", "response_invalid")
@@ -94,12 +100,16 @@ class OpenListAPI:
             raise
         except Exception:
             raise TransferError("openlist_api", "request_unavailable") from None
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TransferError("openlist_api", "request_deadline", "unknown")
         try:
             result = json.loads(raw)
         except Exception:
             raise TransferError("openlist_api", "response_invalid") from None
         if type(result) is not dict or result.get("code") != 200:
-            raise TransferError("openlist_api", "operation_rejected")
+            failure = TransferError("openlist_api", "operation_rejected")
+            failure.api_code = result.get("code") if type(result) is dict else None
+            raise failure
         return result.get("data")
 
     def list_page(self, path: str, page: int) -> tuple[list[dict], int]:
@@ -325,7 +335,7 @@ def file_identity(meta: dict) -> tuple | None:
 
 
 def verify_target_after_source_removal(destination: dict, previous: dict, evidence: dict,
-                                       deadline: float) -> dict:
+                                       deadline: float, *, require_content=False) -> dict:
     if destination.get("size") != evidence.get("size"):
         raise TransferError("source_delete", "target_changed_after_delete", "unknown")
     algorithm = evidence["algorithm"]
@@ -334,7 +344,8 @@ def verify_target_after_source_removal(destination: dict, previous: dict, eviden
     if native is not None and native != digest:
         raise TransferError("source_delete", "target_changed_after_delete", "unknown")
     identity = file_identity(destination)
-    if native == digest or (identity is not None and identity == file_identity(previous)):
+    if native == digest or (not require_content and identity is not None
+                            and identity == file_identity(previous)):
         probe_readable(destination, deadline)
         return evidence
     if algorithm not in ("sha256", "sha1"):
@@ -347,8 +358,9 @@ def verify_target_after_source_removal(destination: dict, previous: dict, eviden
     return evidence
 
 
-def task_info(api: OpenListAPI, kind: str, task_id: str) -> dict:
-    data = api.call("/api/task/" + kind + "/info", method="POST", query={"tid": task_id})
+def task_info(api: OpenListAPI, kind: str, task_id: str, *, deadline=None) -> dict:
+    kwargs = {} if deadline is None else {"deadline": deadline}
+    data = api.call("/api/task/" + kind + "/info", method="POST", query={"tid": task_id}, **kwargs)
     # Pinned OpenList v4.2.6 serializes tache v0.2.2 State as an integer.
     if (type(data) is not dict or data.get("id") != task_id
             or type(data.get("state")) is not int or not 0 <= data["state"] <= 9):

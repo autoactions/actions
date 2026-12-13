@@ -15,15 +15,15 @@ on:
         type: string
         required: true
       urls:
-        description: JSON array of download links
+        description: Download links
         type: string
         required: true
       path:
-        description: Existing OpenList destination directory
+        description: Destination
         type: string
         required: true
       tool:
-        description: OpenList native offline download tool
+        description: Tool
         type: choice
         default: aria2
         required: false
@@ -36,7 +36,8 @@ env:
   WORKFLOW_ACTION_PUBLIC: "true"
   WORKFLOW_ACTION_TYPE: task
   WORKFLOW_ACTION_INPUT_RULES: '{"urls":{"type":"array","items":{"type":"string","minLength":1},"minItems":1},"path":{"minLength":2,"pattern":"^/"}}'
-  WORKFLOW_ACTION_OUTPUT_KIND: none
+  WORKFLOW_ACTION_OUTPUT_KIND: structured
+  WORKFLOW_ACTION_OUTPUT_SCHEMA: '{"type":"object","additionalProperties":false,"required":["status","stage","outcome","summary"],"properties":{"status":{"type":"string","enum":["succeeded","failed","unknown"]},"stage":{"type":"string","maxLength":80},"summary":{"type":"string","maxLength":300},"reason":{"type":"string","maxLength":160},"resume_condition":{"type":"string","maxLength":80},"verified_files":{"type":"integer","minimum":0},"copy_task_id":{"type":"string","maxLength":256},"copy_reconciled":{"type":"boolean"},"outcome":{"type":"string","enum":["submitted","downloaded","partial","unknown","failed"]},"tool":{"type":"string","enum":["aria2","PikPak","115 Open"]},"download_task_id":{"type":"string","maxLength":256},"local_source_id":{"type":"string","maxLength":256},"total_urls":{"type":"integer","minimum":0},"submitted_urls":{"type":"integer","minimum":0},"completed_urls":{"type":"integer","minimum":0},"cleaned_urls":{"type":"integer","minimum":0},"accepted_urls":{"type":"integer","minimum":0},"rejected_urls":{"type":"integer","minimum":0},"unknown_urls":{"type":"integer","minimum":0},"not_submitted_urls":{"type":"integer","minimum":0},"url_index":{"type":"integer","minimum":0},"native_transfer_count":{"type":"integer","minimum":0},"transient_control_count":{"type":"integer","minimum":0}}}'
 
 permissions:
   contents: read
@@ -77,7 +78,7 @@ jobs:
           set -euo pipefail
           bash .github/scripts/start-openlist.sh --cloud-download
 
-      - name: Execute native offline downloads, verified transfer, and source cleanup
+      - name: Submit native offline downloads or deliver verified aria2 files
         id: download
         shell: bash
         env:

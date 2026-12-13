@@ -27,6 +27,42 @@ SHA256 = hashlib.sha256(CONTENT).hexdigest()
 class OpenListTransferTests(unittest.TestCase):
 
 
+    def test_native_api_deadline_caps_timeout_and_prevents_late_requests(self):
+        api = transfer.OpenListAPI("synthetic")
+        class Response(io.BytesIO):
+            status = 200
+        with mock.patch.object(transfer.time, "monotonic", return_value=100), \
+             mock.patch.object(transfer.API_OPENER, "open", return_value=Response(b'{"code":200,"data":{}}')) as opening:
+            self.assertEqual(api.call("/api/task/fixture", deadline=103), {})
+            self.assertEqual(opening.call_args.kwargs["timeout"], 3)
+            with self.assertRaisesRegex(transfer.TransferError, "request_deadline_before_start"):
+                api.call("/api/task/fixture", deadline=100)
+            opening.assert_called_once()
+        with mock.patch.object(transfer.time, "monotonic", side_effect=[100, 104]), \
+             mock.patch.object(transfer.API_OPENER, "open", return_value=Response(b'{"code":200,"data":{}}')):
+            with self.assertRaisesRegex(transfer.TransferError, "request_deadline"):
+                api.call("/api/task/fixture", deadline=103)
+
+    def test_move_content_requirement_does_not_trust_equal_timestamps(self):
+        previous = {"size": len(CONTENT), "modified": "2026-12-11T00:00:00Z",
+                    "created": "2026-12-10T00:00:00Z"}
+        current = dict(previous, raw_url="https://files.example.test/target")
+        evidence = {"algorithm": "sha256", "digest": SHA256, "size": len(CONTENT)}
+        with mock.patch.object(transfer, "stream_hash", return_value="0" * 64) as reread, \
+             mock.patch.object(transfer, "probe_readable") as probe:
+            with self.assertRaises(transfer.TransferError):
+                transfer.verify_target_after_source_removal(
+                    current, previous, evidence, time_monotonic() + 30, require_content=True)
+            reread.assert_called_once()
+            probe.assert_not_called()
+        current["hash_info"] = {"sha256": SHA256}
+        with mock.patch.object(transfer, "stream_hash") as reread, \
+             mock.patch.object(transfer, "probe_readable") as probe:
+            transfer.verify_target_after_source_removal(
+                current, previous, evidence, time_monotonic() + 30, require_content=True)
+            reread.assert_not_called()
+            probe.assert_called_once()
+
     def test_native_empty_listing_and_json_refresh(self):
         api = transfer.OpenListAPI("synthetic")
         with mock.patch.object(api, "call", return_value={"total": 0, "content": None}) as call:

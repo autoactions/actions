@@ -1,0 +1,105 @@
+name: cloud-transfer
+on:
+  workflow_dispatch:
+    inputs:
+      attempt_id:
+        description: Server-owned logical Attempt ID
+        type: string
+        required: true
+      dispatch_id:
+        description: Server-owned dispatch correlation ID
+        type: string
+        required: true
+      capability_id:
+        description: Server-owned execution capability
+        type: string
+        required: true
+      source:
+        description: Source
+        type: string
+        required: true
+      path:
+        description: Destination
+        type: string
+        required: true
+      operation:
+        description: Operation
+        type: choice
+        default: copy
+        required: false
+        options:
+          - copy
+          - move
+
+env:
+  WORKFLOW_ACTION_PUBLIC: "true"
+  WORKFLOW_ACTION_TYPE: task
+  WORKFLOW_ACTION_INPUT_RULES: '{"source":{"minLength":2,"pattern":"^/"},"path":{"minLength":2,"pattern":"^/"}}'
+  WORKFLOW_ACTION_OUTPUT_KIND: structured
+  WORKFLOW_ACTION_OUTPUT_SCHEMA: '{"type":"object","additionalProperties":false,"required":["status","stage","outcome","summary"],"properties":{"status":{"type":"string","enum":["succeeded","failed","unknown"]},"stage":{"type":"string","maxLength":80},"summary":{"type":"string","maxLength":300},"reason":{"type":"string","maxLength":160},"resume_condition":{"type":"string","maxLength":80},"verified_files":{"type":"integer","minimum":0},"copy_task_id":{"type":"string","maxLength":256},"copy_reconciled":{"type":"boolean"},"outcome":{"type":"string","enum":["copied","moved","partial","unknown","failed"]},"operation":{"type":"string","enum":["copy","move"]},"total_files":{"type":"integer","minimum":0},"total_dirs":{"type":"integer","minimum":0},"removed_files":{"type":"integer","minimum":0},"removed_dirs":{"type":"integer","minimum":0}}}'
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  transfer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    concurrency:
+      group: openlist-persistent-database
+      cancel-in-progress: false
+    steps:
+      - name: Checkout pinned dispatched revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Claim approved physical GitHub Task before any privileged action
+        shell: bash
+        env:
+          ATTEMPT_ID: ${{ inputs.attempt_id }}
+          DISPATCH_ID: ${{ inputs.dispatch_id }}
+          CAPABILITY_ID: ${{ inputs.capability_id }}
+          WORKFLOW_ACTION_CLAIM_URL: ${{ vars.WORKFLOW_ACTION_CLAIM_URL }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/session_action.py claim
+
+      - name: Start shared OpenList Runtime for the bounded Task
+        shell: bash
+        env:
+          SESSION_SERVICE_PASSWORD: ${{ secrets.SESSION_SERVICE_PASSWORD }}
+          OPENLIST_DATABASE_URI: ${{ secrets.OPENLIST_DATABASE_URI }}
+        run: |
+          set -euo pipefail
+          bash .github/scripts/start-openlist.sh --task-runtime
+
+      - name: Copy or move selected existing files with verification
+        id: transfer
+        shell: bash
+        env:
+          ATTEMPT_ID: ${{ inputs.attempt_id }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/cloud_transfer.py
+
+      - name: Submit signed bounded Task receipt
+        if: always() && steps.transfer.outcome != 'skipped'
+        continue-on-error: true
+        shell: bash
+        env:
+          ATTEMPT_ID: ${{ inputs.attempt_id }}
+          DISPATCH_ID: ${{ inputs.dispatch_id }}
+          CAPABILITY_ID: ${{ inputs.capability_id }}
+          WORKFLOW_ACTION_CLAIM_URL: ${{ vars.WORKFLOW_ACTION_CLAIM_URL }}
+          TASK_RESULT_FILE: ${{ runner.temp }}/cloud-transfer-result.json
+        run: python3 .github/scripts/session_action.py result
+
+      - name: Remove this Runner's OpenList service and private local credentials
+        if: always()
+        shell: bash
+        run: |
+          bash .github/scripts/stop-openlist.sh
+          rm -f "$RUNNER_TEMP/cloud-transfer-result.json" "$RUNNER_TEMP/cloud-transfer-result.json.tmp"

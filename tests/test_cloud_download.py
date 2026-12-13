@@ -15,7 +15,7 @@ import cloud_download as cloud
 
 ATTEMPT = "11111111-1111-4111-8111-111111111111"
 DEST = "/destination/download"
-BATCH = "/source/_cloud-download-" + ATTEMPT
+BATCH = DEST + "/_cloud-download-" + ATTEMPT
 URLS = ["https://example.test/one", "https://example.test/two"]
 
 
@@ -134,50 +134,24 @@ class CloudDownloadTests(unittest.TestCase):
             with self.subTest(tool=tool), self.assertRaises(cloud.TransferError):
                 cloud.validate_inputs({**env, "CLOUD_TOOL": tool})
 
-    def test_115_open_routes_to_its_native_storage_not_pikpak(self):
-        api = Native()
-        api.storages = lambda: [
-            {"mount_path": "/source", "driver": "PikPak", "status": "work", "disabled": False},
-            {"mount_path": "/destination", "driver": "Local", "status": "work", "disabled": False},
-            {"mount_path": "/115", "driver": "115 Open", "status": "work", "disabled": False},
-        ]
-        self.assertEqual(cloud.choose_source(api, DEST, "115 Open"), ("/115", "/115"))
-        self.assertEqual(cloud.choose_source(api, "/115/download", "115 Open"), ("/115/download", "/115"))
-        self.assertEqual(cloud.choose_source(api, DEST, "PikPak"), ("/source", "/source"))
-        self.assertEqual(cloud.choose_source(api, "/115/download", "PikPak"), ("/source", "/source"))
-        original = api.storages
-        api.storages = lambda: [s for s in original() if s["driver"] != "115 Open"]
-        with self.assertRaises(cloud.TransferError) as failure:
-            cloud.choose_source(api, DEST, "115 Open")
-        self.assertEqual(failure.exception.reason, "115open_source_unavailable_or_ambiguous")
-
-    def test_115_open_native_download_verified_and_cleaned(self):
-        api = Native(outputs=[{"one": b"one"}])
-        api.storages = lambda: [
-            {"mount_path": "/source", "driver": "115 Open", "status": "work", "disabled": False},
-            {"mount_path": "/destination", "driver": "Local", "status": "work", "disabled": False},
-        ]
-        original = api.call
-        def call(route, method="GET", payload=None, query=None):
-            if route == "/api/public/offline_download_tools":
-                return ["115 Open"]
-            if route == "/api/fs/add_offline_download":
-                self.assertEqual(payload["tool"], "115 Open")
-                self.assertTrue(payload["path"].startswith(BATCH + "/"))
-            return original(route, method, payload, query)
-        api.call = call
-        receipt = Receipt()
-        with patch.object(cloud, "verify_target_after_source_removal"):
-            cloud.run_download(api, (ATTEMPT, URLS[:1], DEST, "115 Open"), receipt)
-        self.assertEqual(receipt.value["status"], "succeeded")
-        self.assertEqual(receipt.value["verified_files"], 1)
-        self.assertEqual(receipt.value["cleaned_urls"], 1)
-        self.assertEqual(api.tree[DEST + "/one"], b"one")
-        self.assertFalse(any(p.startswith(BATCH) for p in api.tree))
-
     def run_native(self, api, receipt):
-        with patch.object(cloud, "verify_target_after_source_removal"):
-            cloud.run_download(api, (ATTEMPT, URLS, DEST, "PikPak"), receipt)
+        # Exercise the actual aria2 delivery path using deterministic local
+        # payloads and native transfer results, not a real provider.
+        with tempfile.TemporaryDirectory() as tmp:
+            roots = []
+            for i, output in enumerate(api.outputs):
+                root = Path(tmp) / str(i)
+                root.mkdir()
+                for name, content in output.items():
+                    path = root / name
+                    if content is None:
+                        path.mkdir(parents=True, exist_ok=True)
+                    else:
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_bytes(content)
+                roots.append((root, cloud.local_tree(root), set()))
+            with patch.object(cloud, "probe_aria2"), patch.object(cloud, "wait_aria2_transfer", side_effect=roots), patch.object(cloud, "verify_target_after_source_removal"):
+                cloud.run_download(api, (ATTEMPT, URLS, DEST, "aria2"), receipt)
 
     def test_batch_nested_and_empty_directory_verified_then_cleaned(self):
         api = Native(outputs=[{"folder": None, "folder/one": b"one", "empty": None},
@@ -229,7 +203,7 @@ class CloudDownloadTests(unittest.TestCase):
                 self.assertTrue(any(p.startswith(BATCH) for p in api.tree))
         api = Native()
         receipt = Receipt()
-        with patch.object(cloud, "integrity", side_effect=cloud.TransferError("integrity_check", "download_incomplete", "unknown")):
+        with patch.object(cloud, "verify_evidence", side_effect=cloud.TransferError("integrity_check", "download_incomplete", "unknown")):
             with self.assertRaises(cloud.TransferError):
                 self.run_native(api, receipt)
         self.assertEqual(receipt.value["verified_files"], 0)

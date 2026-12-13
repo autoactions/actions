@@ -244,29 +244,54 @@ HTTP readiness is not sufficient for signed Ready: the existing administrator
 login and public Tunnel API checks remain required. No production database or
 container log payload is printed.
 
-### Cloud Download Task (Spec #217)
+### Cloud Download and Cloud Transfer Tasks (Spec #227)
 
-The `cloud-download` Task exposes `urls` as a nonempty string array,
-`path` (an existing OpenList destination directory), and `tool`
-(`aria2` by default, `PikPak`, or `115 Open`). Workflow MCP encodes the array as a JSON
-string for native GitHub workflow_dispatch. The native script retains its
-selected-tool URL and destination path validation. The explicit input rule
-changes the reviewed Action digest; coordinate execution-repository sync
-and the affected Published Plan and callers under mcp-workers#1307. Only the selected native tool is used;
-115 Open uses the configured 115 Open storage and the same verified staging/copy path as PikPak; provider availability is checked at execution. The initial production compatibility test is tracked under Spec #217.
-The shared digest-pinned OpenList aria2 image starts the integrated aria2
-daemon only for aria2 Tasks. The Task uses the existing database lock,
-signed Claim and result receipt, and never changes persistent tool settings.
-Each URL has an attempt-owned staging directory. All native download and
-transfer children must finish; existing identical destination files are
-reused, conflicting files are not overwritten, and owned staging is removed
-only after all destination content is verified. Unknown mutations are
-reconciled by reading actual state without automatic replay.
-The former `download` and `openlist-transfer` entries are replaced by this
-Task (Spec #217). Historical Run evidence remains readable; the shared
-artifact Task network and rclone uploader are not part of this retirement.
-Private download URLs and destination paths are read from the GitHub event
-file, not echoed as step environment variables.
+Cloud Download accepts required `urls` (one download link per line in the
+Portal) and `path` (existing destination directory), and `tool`
+(default aria2; choices aria2, PikPak and 115 Open). GitHub dispatch carries
+the string array as JSON. aria2 retains verified delivery and attempt-owned
+staging cleanup. PikPak and 115 Open submit directly to a matching native
+storage, return after bounded confirmation of remote acceptance, and
+do not wait for completion, stage, copy, or remove provider files. A local
+task ID, running state or progress alone is not acceptance. The fixed
+OpenList 4.2.6 API exposes phase-specific 115 Open statuses but only
+arbitrary PikPak messages, not the PikPak phase. Until reliable PikPak
+acceptance evidence is available, an ambiguous in-progress task is
+reported as unknown; the bounded execution ends and asks the user to
+check the original task in the provider UI, rather than retrying or
+waiting for an upstream change; a succeeded native task observed within the same
+budget is positive evidence. Submission and confirmation share a
+60-second budget; requests use the remaining time and undispatched links
+are counted separately from uncertain submissions. No unconfirmed
+submission is retried. A submitted result does not mean download completed. An unconfirmed or
+failed operation retains its nonzero exit status. Both Tasks declare
+closed structured outputs using their existing signed receipt, including
+actual outcome, counts and a human-readable summary. Absent identifiers
+are omitted rather than represented by null.
+
+Cloud Transfer independently accepts an existing file or directory
+(`source`), existing destination directory (`path`), and `operation`
+(copy by default, or move). It retains the selected name, hierarchy and
+empty directories. Identical files are reused; different same-name files
+are not overwritten. Before any removal, Move verifies all selected
+source and destination file contents and confirms the selected tree and
+destination directories. It revalidates each file immediately before
+removing it, using a fresh parent listing and comparable native digest
+or a new content hash when no such digest exists. Equal sizes and
+timestamps alone never authorize removal. Ambiguous deletion, changed
+source or nonempty source directory
+stops further removal. Move rejects overlapping paths, mount roots and
+unresolved storage aliases. The supported cross-provider identity evidence
+covers native PikPak/115 Open and Koofr's HTTPS WebDAV endpoint; it does
+not infer account identity from a mount name. Other drivers are not
+automatically assumed safe for deletion.
+
+Both Tasks use the same pinned OpenList runtime, signed Claim/receipt,
+database concurrency group and file delivery implementation. Only aria2
+starts the integrated aria2 daemon. Private paths and URLs are read from
+the GitHub dispatch event rather than echoed in step environments.
+No production synchronization, Published Plan changes or real provider
+verification is implied by source CI. Preserve historical Run evidence.
 
 Windows additionally restores an exact, Node-version-scoped cf CLI cache into a
 staging directory before the existing parallel installer. The installed file

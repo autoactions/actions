@@ -93,9 +93,13 @@ class ScopeTests(unittest.TestCase):
             ".github/scripts/media_download.py",
             ".github/scripts/web_screenshot.py",
             ".github/scripts/cloud_download.py",
+            ".github/scripts/cloud_transfer.py",
             ".github/scripts/openlist_api.py",
             ".github/workflows/cloud-download.yml",
+            ".github/workflows/cloud-transfer.yml",
             "tests/test_cloud_download.py",
+            "tests/test_cloud_native_submission.py",
+            "tests/test_cloud_transfer.py",
         ]
         self.assertEqual(self.choose(feishu), ())
         for path in tasks:
