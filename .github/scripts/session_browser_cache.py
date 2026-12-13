@@ -4,6 +4,7 @@ The Session lifecycle owner must first freeze admissions, gracefully close
 Chrome and verify cleanup. A successful archive is not proof of that boundary.
 Cache callers store only the final authenticated ciphertext file.
 """
+import hashlib
 import os
 import re
 from pathlib import Path
@@ -22,6 +23,17 @@ def namespace(repository, browser):
         raise ValueError("unsupported browser")
     # Cache scope stays tied to the original repository identity across physical Runs.
     return f"{repository}|fixed-ubuntu|{browser}"
+
+
+def fixed_chrome_scope():
+    # Preserve the authenticated namespace after the execution repository rename.
+    return namespace("autoactions/github-actions", "chrome")
+
+
+def fixed_chrome_cache_names(material, generation):
+    epoch = hashlib.sha256(bytes.fromhex(material)).hexdigest()[:32]
+    prefix = f"rca-fixed-ubuntu-chrome-aead2-{epoch}-"
+    return prefix, f"rca-fixed-ubuntu-chrome-aead1-{epoch}-", prefix + generation
 
 
 def private_directory(path):
@@ -188,7 +200,6 @@ def validate_browser_version(profile):
 
 
 def session_cache(mode):
-    import hashlib
     if mode not in ("prepare", "restore", "save"):
         raise ValueError("invalid operation")
     from session_idle import reviewed_runner, exchange, read_agent, ssh_state
@@ -211,16 +222,14 @@ def session_cache(mode):
     encrypted = storage / "profile.enc"
     # This repository was renamed in place; retain the authenticated namespace
     # of existing encrypted snapshots instead of treating them as a cache miss.
-    scope = namespace("autoactions/github-actions", "chrome")
+    scope = fixed_chrome_scope()
     generation = os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"]
     if mode == "prepare":
         storage.mkdir(mode=0o700, exist_ok=False)
-        epoch = hashlib.sha256(bytes.fromhex(material)).hexdigest()[:32]
-        prefix = f"rca-fixed-ubuntu-chrome-aead2-{epoch}-"
-        legacy_prefix = f"rca-fixed-ubuntu-chrome-aead1-{epoch}-"
+        prefix, legacy_prefix, cache_key = fixed_chrome_cache_names(material, generation)
         output("prefix", prefix)
         output("legacy_prefix", legacy_prefix)
-        output("key", prefix + generation)
+        output("key", cache_key)
         output("enabled", "1")
     elif mode == "restore":
         for directory in (identity, root):

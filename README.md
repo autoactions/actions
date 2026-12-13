@@ -64,6 +64,65 @@ overwrite files; native create-only protection applies to these three Tasks and
 the shared Session helper, not to arbitrary external writers. These Tasks require actual
 execution-repository acceptance before production exposure.
 
+### Notion native backup (Spec #231)
+
+`notion-backup` is an Owner-configured GitHub Task, not a browser Session or
+a GitHub schedule. It claims the approved physical Run before restoring the
+fixed Ubuntu Chrome Cache. It restores the exact existing authenticated Cache
+into its own private, disposable Profile and never saves or overwrites Cache
+entries. The fixed Ubuntu Session remains the login and Cache-save authority.
+The independent Chrome Session contract is unchanged. A missing, incompatible
+or unauthenticated Profile fails the backup; use the normal fixed Ubuntu
+browser login and verified normal close to repair it.
+
+The Task has no public destination, URL, credential or Profile parameters.
+Configure `NOTION_BACKUP_CONFIG` as an Owner-managed repository Variable:
+```json
+{
+  "roots": [
+    {
+      "name": "Records",
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "view": {"id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "All records"},
+      "databases": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+    }
+  ],
+  "destination": "Storage:Backups/Notion"
+}
+```
+Use the actual root and complete-view IDs; include all expected databases
+under each selected root. The current owner-specific configuration is not
+part of this repository. The supported native export UI currently uses
+Chinese labels. Unknown menu or export settings fail rather than exporting
+a different format or view. No private Notion export endpoint or API token
+is used.
+
+`NOTION_BACKUP_PUBLIC_KEY` is an ASCII-armored GnuPG **public** key repository
+Variable; keep its private key and recovery material independently with the
+Owner. Never provision a private key on the Runner. Reuse `SESSION_CACHE_KEY`
+(with the existing legacy compatibility) and `RCLONE_CONFIG`. Browser
+collection has no rclone or encryption-key credentials; cloud publication
+starts after Chrome closes. Original native ZIPs, a manifest and offline
+reading instructions are packaged as a standard TAR encrypted by GPG.
+The manifest preserves database columns, page IDs, counts and archive hashes,
+not the complete native Schema, views or editing history.
+
+The Task verifies ZIP structure and local references, uses the existing
+create-only Koofr upload and downloads the ciphertext to compare SHA-256.
+A small verification receipt beside each automatic archive distinguishes
+validated objects from interrupted uploads. Retention removes only
+verified automatic snapshots beyond the newest four, after rechecking the
+retained objects. Unverified and legacy/manual archives are never pruned.
+An uncertain upload, receipt or deletion is reconciled against actual remote
+state; do not blindly rerun an uncertain effect. The signed result includes
+the verified ciphertext identity for recovery.
+
+Before enabling the Workflow schedule, verify the newly saved Profile on an
+independent Runner, complete a real export and compare its scope to the
+online source, decrypt one uploaded archive with the Owner's independently
+held key, and verify that the normal Session login remains usable. Do not
+treat successful source CI as that acceptance.
+
 ### Cloudflare Action Provider
 
 The existing `cloudflare-actions` Worker exposes the reviewed Bark and Email
