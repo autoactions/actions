@@ -9,7 +9,7 @@ const provider='33333333-3333-4333-8333-333333333333';
 const consumer='55555555-5555-4555-8555-555555555555';
 const target='44444444-4444-4444-8444-444444444444';
 const WF='a4a477cd-6339-478c-ab7c-f7d87bb0d772';
-const env={ACTIONS_MAINTENANCE_OPERATION:'upgrade',ACTIONS_MAINTENANCE_APPROVED:'true',
+const env={EMAIL_DOMAIN:'example.invalid',ACTIONS_MAINTENANCE_OPERATION:'upgrade',ACTIONS_MAINTENANCE_APPROVED:'true',
  ACTIONS_MAINTENANCE_QUIESCED:'true',ACTIONS_COMPATIBILITY_REVIEWED:'false',
  ACTIONS_EXPECTED_PROVIDER_VERSION:provider,ACTIONS_EXPECTED_CONSUMER_VERSION:consumer,
  ACTIONS_ROLLBACK_TARGET_VERSION:'',CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),CLOUDFLARE_API_TOKEN:'fake'};
@@ -181,7 +181,7 @@ test('protected owner-only main workflow preserves exact versions, one publisher
   'inputs.maintenance_approved == true','inputs.compatibility_reviewed == true',
   'inputs.maintenance_quiesced == true',"inputs.maintenance_operation == 'rollback'",
   'actions-protected-upgrade.mjs preflight','actions-protected-upgrade.mjs postflight',
-  'wrangler deploy --keep-vars','wrangler versions deploy',
+  'wrangler deploy --config wrangler.generated.jsonc --keep-vars','wrangler versions deploy',
   'cancel-in-progress: false','group: cloudflare-actions-production',
   'ACTIONS_ROLLBACK_TARGET_VERSION','ACTIONS_EXPECTED_CONSUMER_VERSION'])
   assert.ok(y.includes(s),s);
@@ -192,10 +192,11 @@ test('protected owner-only main workflow preserves exact versions, one publisher
 });
 
 test('retained pre-Email version remains recoverable and new versions require exact native sender',()=>{
- const email={name:'EMAIL',type:'send_email',allowed_sender_addresses:['actions@notify.lirtual.dpdns.org']};
+ const email={name:'EMAIL',type:'send_email',allowed_sender_addresses:['actions@notify.example.invalid']};
+ const sender={name:'EMAIL_SENDER',type:'plain_text',text:email.allowed_sender_addresses[0]};
  assert.equal(verifyReviewedProviderVersion(version(provider),provider),true);
- assert.throws(()=>verifyReviewedProviderVersion(version(provider),provider,true),/blocked/);
- assert.equal(verifyReviewedProviderVersion({...version(provider),bindings:[...versionBindings,email]},provider,true),true);
+ assert.throws(()=>verifyReviewedProviderVersion(version(provider),provider,sender.text),/blocked/);
+ assert.equal(verifyReviewedProviderVersion({...version(provider),bindings:[...versionBindings,email,sender]},provider,sender.text),true);
  for(const broken of [{...email,allowed_sender_addresses:[]},{...email,allowed_sender_addresses:['other@example.invalid']},{...email,allowed_destination_addresses:['fixture@example.invalid']},{...email,type:'plain_text'}]){
   assert.throws(()=>verifyReviewedProviderVersion({...version(provider),bindings:[...versionBindings,broken]},provider),/blocked/);
  }
@@ -205,5 +206,48 @@ test('completed first cutover is not part of the ongoing Provider dispatch contr
  const source=readFileSync(new URL('../.github/workflows/release-actions.yml',import.meta.url),'utf8');
  for(const input of ['deploy_to_production','actions_old_ingress_quiesced','domain_operation']){
   assert.ok(!source.includes(input),input+' is no longer a selectable maintenance operation');
+ }
+});
+
+test('new release requires a domain; reviewed rollback uses the historical sender independently',async()=>{
+ const root='/client/v4/accounts/'+env.CLOUDFLARE_ACCOUNT_ID;
+ const historical={name:'EMAIL',type:'send_email',allowed_sender_addresses:['actions@notify.historical.invalid']};
+ const variable={name:'EMAIL_SENDER',type:'plain_text',text:historical.allowed_sender_addresses[0]};
+ const prior={...version(target),bindings:[...versionBindings,historical,variable]};
+ const changes={
+  [root+'/workers/workers/cloudflare-actions/versions/'+target]:{success:true,result:prior}
+ };
+ for(const domain of [undefined,'https://bad.invalid','different.invalid']){
+  const f=fixture({operation:'rollback',changes});
+  assert.equal(await readOnlyMaintenancePreflight({...rollback,EMAIL_DOMAIN:domain},f.fetcher),provider);
+  const after=fixture({operation:'rollback',live:target,changes:{
+   ...changes,[root+'/workers/scripts/cloudflare-actions/settings']:{success:true,result:{bindings:prior.bindings}}
+  }});
+  assert.equal(await readOnlyMaintenancePreflight({...rollback,EMAIL_DOMAIN:domain},after.fetcher,target,'after'),target);
+ }
+ const invalid=fixture();
+ await assert.rejects(()=>readOnlyMaintenancePreflight({...env,EMAIL_DOMAIN:''},invalid.fetcher),/EMAIL_DOMAIN/);
+ assert.equal(invalid.calls.length,0);
+ const drift=fixture({operation:'rollback',live:target,changes});
+ await assert.rejects(()=>readOnlyMaintenancePreflight(rollback,drift.fetcher,target,'after'),/differs/);
+});
+
+test('postflight validates the configured sender in both live settings and the immutable new version',async()=>{
+ const root='/client/v4/accounts/'+env.CLOUDFLARE_ACCOUNT_ID;
+ const settingsPath=root+'/workers/scripts/cloudflare-actions/settings';
+ const versionPath=root+'/workers/workers/cloudflare-actions/versions/'+target;
+ for(const domain of ['example.invalid','second.test']){
+  const text='actions@notify.'+domain;
+  const b=[...versionBindings,{name:'EMAIL',type:'send_email',allowed_sender_addresses:[text]},
+   {name:'EMAIL_SENDER',type:'plain_text',text}];
+  const changes={[settingsPath]:{success:true,result:{bindings:b}},
+   [versionPath]:{success:true,result:{...version(target),bindings:b}}};
+  const f=fixture({operation:'compatible-upgrade',live:target,changes});
+  assert.equal(await readOnlyMaintenancePreflight({...compatible,EMAIL_DOMAIN:domain},f.fetcher,target,'after'),target);
+  await assert.rejects(()=>readOnlyMaintenancePreflight({...compatible,EMAIL_DOMAIN:'wrong.test'},f.fetcher,target,'after'),/sender mismatch/);
+  const drift=fixture({operation:'compatible-upgrade',live:target,changes:{
+   ...changes,[versionPath]:{success:true,result:version(target)}
+  }});
+  await assert.rejects(()=>readOnlyMaintenancePreflight({...compatible,EMAIL_DOMAIN:domain},drift.fetcher,target,'after'),/sender mismatch/);
  }
 });

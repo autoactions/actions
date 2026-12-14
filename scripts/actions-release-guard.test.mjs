@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {verifyActionsSource,verifyActionsPreflight,inspectActionsDeployment,REQUIRED_KEYS} from './actions-release-guard.mjs';
+import {generateActionsConfig,verifyActionsSource,verifyActionsPreflight,inspectActionsDeployment,REQUIRED_KEYS} from './actions-release-guard.mjs';
 const cfg=JSON.parse(readFileSync(new URL('../apps/actions-worker/wrangler.jsonc',import.meta.url)));
 const version='33333333-3333-4333-8333-333333333333';
 const deployments={deployments:[{versions:[{version_id:version,percentage:100}]}]};
@@ -21,7 +21,7 @@ test('Private Provider source excludes Weixin Owner configs and future services'
   {workers_dev:true},{services:[{binding:'OLD'}]},{preview_urls:true},
   {secrets:{required:['BARK_DEVICE_KEY']}},{send_email:[]},
   {send_email:[{name:'EMAIL',allowed_sender_addresses:['other@example.invalid']}]},
-  {send_email:[{...cfg.send_email[0],remote:true}]}]){
+  {send_email:[{name:'EMAIL',remote:true}]}]){
   assert.throws(()=>verifyActionsSource({...cfg,...p}),/blocked/);
  }
 });
@@ -48,7 +48,7 @@ test('Cloudflare Provider audit reads only GET, never secret values',async()=>{
   return {ok:true,json:async()=>({success:true,result})};
  };
  const env={CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),CLOUDFLARE_API_TOKEN:'fake'};
- assert.equal(await inspectActionsDeployment(env,version,fake),version);
+ assert.equal((await inspectActionsDeployment(env,version,fake)).version,version);
  assert.equal(calls,3);
  await assert.rejects(()=>inspectActionsDeployment(env,'44444444-4444-4444-8444-444444444444',fake),/drift/);
  await assert.rejects(()=>inspectActionsDeployment({},version,fake),/blocked/);
@@ -66,10 +66,27 @@ test('production release external actions use immutable commit SHAs', () => {
 });
 
 test('new live Provider requires exact Email sender while legacy preflight remains valid',()=>{
- const email={name:'EMAIL',type:'send_email',allowed_sender_addresses:['actions@notify.lirtual.dpdns.org']};
- const inspect=b=>verifyActionsPreflight({activeVersions:deployments,settings:{bindings:b},secrets},true);
+ const email={name:'EMAIL',type:'send_email',allowed_sender_addresses:['actions@notify.example.invalid']};
+ const sender={name:'EMAIL_SENDER',type:'plain_text',text:email.allowed_sender_addresses[0]};
+ const inspect=b=>verifyActionsPreflight({activeVersions:deployments,settings:{bindings:b},secrets},sender.text);
  assert.throws(()=>inspect(bindings),/blocked/);
- assert.equal(inspect([...bindings,email]),version);
- assert.throws(()=>inspect([...bindings,{...email,allowed_sender_addresses:[]}]),/blocked/);
- assert.throws(()=>inspect([...bindings,email,{...email,name:'OTHER'}]),/blocked/);
+ assert.equal(inspect([...bindings,email,sender]),version);
+ assert.throws(()=>inspect([...bindings,email]),/blocked/);
+ assert.throws(()=>inspect([...bindings,email,{...sender,text:'actions@notify.other.invalid'}]),/blocked/);
+ assert.throws(()=>inspect([...bindings,sender,{...email,allowed_sender_addresses:[]}]),/blocked/);
+ assert.throws(()=>inspect([...bindings,sender,email,{...email,name:'OTHER'}]),/blocked/);
+});
+
+test('generate one native binding and runtime sender from each approved domain',()=>{
+ for(const domain of ['example.invalid','other.test']){
+  const generated=generateActionsConfig(cfg,domain);
+  const sender='actions@notify.'+domain;
+  assert.deepEqual(generated.vars,{EMAIL_SENDER:sender});
+  assert.deepEqual(generated.send_email,[{name:'EMAIL',allowed_sender_addresses:[sender]}]);
+  assert.equal(verifyActionsPreflight({activeVersions:deployments,settings:{bindings:[
+   ...bindings,{...generated.send_email[0],type:'send_email'},{name:'EMAIL_SENDER',type:'plain_text',text:sender}
+  ]},secrets},sender),version);
+ }
+ for(const domain of [undefined,'','https://example.invalid','example.invalid.','a@b.invalid','a..invalid','-a.invalid','example.invalid:443',' x.invalid','UPPER.invalid','127.0.0.1','example.invalid\n'])
+  assert.throws(()=>generateActionsConfig(cfg,domain),/EMAIL_DOMAIN/);
 });

@@ -9,3 +9,5 @@ node_modules/
 
 __pycache__/
 *.py[cod]
+
+/apps/actions-worker/wrangler.generated.jsonc

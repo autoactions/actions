@@ -77,6 +77,7 @@ jobs:
         run: pnpm run check
       - name: Verify exact Provider and Consumer, reviewed recovery, and selected Gate safety
         env:
+          EMAIL_DOMAIN: ${{ vars.EMAIL_DOMAIN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           ACTIONS_MAINTENANCE_OPERATION: ${{ inputs.maintenance_operation }}
@@ -91,6 +92,7 @@ jobs:
         id: publish
         shell: bash
         env:
+          EMAIL_DOMAIN: ${{ vars.EMAIL_DOMAIN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           ACTIONS_MAINTENANCE_OPERATION: ${{ inputs.maintenance_operation }}
@@ -115,7 +117,8 @@ jobs:
               exit 1
             fi
           else
-            if ! (cd apps/actions-worker && pnpm exec wrangler deploy --keep-vars) >"$log_file" 2>&1; then
+            node scripts/actions-release-guard.mjs generate
+            if ! (cd apps/actions-worker && pnpm exec wrangler deploy --config wrangler.generated.jsonc --keep-vars) >"$log_file" 2>&1; then
               echo 'Provider upgrade outcome unknown; independently read back, never retry blindly' >&2
               exit 1
             fi
@@ -125,6 +128,7 @@ jobs:
           echo "version_id=$version" >> "$GITHUB_OUTPUT"
       - name: Independently verify exact live Provider, Consumer, Provider bindings and Gate
         env:
+          EMAIL_DOMAIN: ${{ vars.EMAIL_DOMAIN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           EXPECTED_VERSION_ID: ${{ steps.publish.outputs.version_id }}

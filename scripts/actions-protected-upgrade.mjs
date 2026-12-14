@@ -1,7 +1,9 @@
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {inspectActionsDeployment,verifyActionsSource,verifyEmailBinding} from './actions-release-guard.mjs';
+import {inspectActionsDeployment,verifyActionsSource,emailBindingSender} from './actions-release-guard.mjs';
+
+import {senderForDomain} from '../apps/actions-worker/src/email-config.ts';
 
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const WF='a4a477cd-6339-478c-ab7c-f7d87bb0d772';
@@ -83,7 +85,7 @@ export function verifyNativeEmpty(s,r){
 
 // Only previously deployed, retained reviewed private Provider versions may be rollback
 // candidates. No arbitrary old Weixin script or binding may be resurrected.
-export function verifyReviewedProviderVersion(v,expected,requireEmail=false){
+export function verifyReviewedProviderVersion(v,expected,expectedSender){
  if(v?.id!==expected||v.main_module!=='index.js'||!Array.isArray(v.bindings))
   fail('rollback version identity or module unavailable');
  const seen=new Set();
@@ -92,14 +94,14 @@ export function verifyReviewedProviderVersion(v,expected,requireEmail=false){
   seen.add(b.name);
   if(REQUIRED_BINDINGS.has(b.name)){
    if(b.type!==REQUIRED_BINDINGS.get(b.name))fail('Bark secret/metadata binding drift');
-  }else if(b.name==='EMAIL'&&b.type==='send_email'){
+  }else if((b.name==='EMAIL'&&b.type==='send_email')||(b.name==='EMAIL_SENDER'&&b.type==='plain_text')){
    // Exact sender restriction checked below.
   }else if(!RETAINED_PLAINTEXT.has(b.name)||b.type!=='plain_text')
    fail('unreviewed historical Provider binding');
  }
  if([...REQUIRED_BINDINGS.keys()].some(k=>!seen.has(k)))
   fail('Bark required binding absent');
- verifyEmailBinding(v.bindings,requireEmail);
+ emailBindingSender(v.bindings,expectedSender);
  return true;
 }
 
@@ -127,8 +129,9 @@ export async function readOnlyMaintenancePreflight(
  e,fetcher=fetch,liveProvider=e.ACTIONS_EXPECTED_PROVIDER_VERSION,phase='before'){
  const a=verifyMaintenanceSelection(e);
  if(!UUID.test(liveProvider))fail('invalid Provider readback version');
- const requireEmail=phase==='after'&&a.operation!=='rollback';
- await inspectActionsDeployment(e,liveProvider,fetcher,requireEmail);
+ const configuredSender=a.operation==='rollback'?undefined:senderForDomain(e.EMAIL_DOMAIN);
+ const expectedSender=phase==='after'?configuredSender:undefined;
+ const actual=await inspectActionsDeployment(e,liveProvider,fetcher,expectedSender);
  const root='https://api.cloudflare.com/client/v4/accounts/'+e.CLOUDFLARE_ACCOUNT_ID;
  const headers={Authorization:'Bearer '+e.CLOUDFLARE_API_TOKEN,Accept:'application/json'};
  const read=async(p,sql,raw=false)=>{
@@ -156,7 +159,11 @@ export async function readOnlyMaintenancePreflight(
   }
  }
  const getVersion=id=>read('/workers/workers/cloudflare-actions/versions/'+id);
- verifyReviewedProviderVersion(await getVersion(liveProvider),liveProvider,requireEmail);
+ const liveVersion=await getVersion(liveProvider);
+ verifyReviewedProviderVersion(liveVersion,liveProvider,expectedSender);
+ if(actual.emailSender!==emailBindingSender(liveVersion.bindings,expectedSender)||
+    actual.hasSenderVariable!==liveVersion.bindings.some(b=>b.name==='EMAIL_SENDER'))
+  fail('live sender differs from retained Provider version');
  if(phase==='before'&&a.operation==='rollback'){
   const deployed=await read('/workers/scripts/cloudflare-actions/deployments?per_page=2');
   verifyPriorDeployment(deployed,a.current,a.target);

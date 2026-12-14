@@ -6,10 +6,10 @@ import {digest} from '../src/bark.ts';
 const version='33333333-3333-4333-8333-333333333333';
 const invocation_id='11111111-1111-4111-8111-111111111111';
 const input={to:'recipient@example.invalid',subject:'中文日报',text:'今日报告'};
-const sender='actions@notify.lirtual.dpdns.org';
-function fixture(send?: (message:any)=>Promise<any>){
+const sender='actions@notify.example.invalid';
+function fixture(send?: (message:any)=>Promise<any>,configured:unknown=sender){
  const calls:any[]=[];
- const api=createActionDispatcher({CF_VERSION_METADATA:{id:version},...(send?{EMAIL:{async send(message:any){calls.push(message);return send(message);}}}:{})} as never);
+ const api=createActionDispatcher({CF_VERSION_METADATA:{id:version},EMAIL_SENDER:configured,...(send?{EMAIL:{async send(message:any){calls.push(message);return send(message);}}}:{})} as never);
  return {api,calls,async invoke(payload:Record<string,unknown>,extra:Record<string,unknown>={}){
   const contract=await api.getContract('email.send');
   return api.execute('email.send',{...payload,invocation_id,deployment_id:version,
@@ -70,4 +70,17 @@ test('reviewed provider errors retain only exact code and uncertainty',async()=>
  assert.equal((await f.invoke(input) as any).error_code,'email_not_configured');
  assert.equal((await f.api.listActions()).length,2);
  assert.equal((await f.api.getContract('email.send')).deployment_id,version);
+});
+
+test('runtime sender follows deployment config and missing or invalid config never sends',async()=>{
+ for(const configured of ['actions@notify.example.invalid','actions@notify.other.test']){
+  const f=fixture(async()=>({messageId:'id'}),configured);
+  assert.equal((await f.invoke(input)).status,'accepted');
+  assert.equal(f.calls[0].from,configured);
+ }
+ for(const configured of [null,'','bad@example.invalid','actions@notify.']){
+  const f=fixture(async()=>({messageId:'must-not-send'}),configured);
+  assert.equal((await f.invoke(input) as any).error_code,'email_not_configured');
+  assert.equal(f.calls.length,0);
+ }
 });

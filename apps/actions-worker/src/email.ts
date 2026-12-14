@@ -1,6 +1,6 @@
 import {digest,getContract,type Env as BaseEnv} from './bark.ts';
 
-export const EMAIL_SENDER='actions@notify.lirtual.dpdns.org';
+import {isEmailSender} from './email-config.ts';
 const MAX_INPUT_BYTES=24576;
 const MAX_OUTPUT_BYTES=4096;
 const RECIPIENT='^[^\\s@,;<>]+@[^\\s@,;<>]+$';
@@ -25,7 +25,7 @@ export const EMAIL_MANIFEST=Object.freeze({
   properties:{status:{enum:['accepted']},message_id:{type:'string',pattern:'\\S'}}},
 });
 
-export type EmailEnv=BaseEnv & {EMAIL?:SendEmail};
+export type EmailEnv=BaseEnv & {EMAIL?:SendEmail;EMAIL_SENDER?:string};
 const UUID=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const HEX=/^[a-f0-9]{64}$/;
 const metadata=new Set(['invocation_id','deployment_id','contract_digest','input_digest']);
@@ -53,10 +53,10 @@ export async function sendEmail(env:EmailEnv,invocation:unknown){
     (text!==undefined&&typeof text!=='string')||(html!==undefined&&typeof html!=='string')||
     (!nonempty(text)&&!nonempty(html))||bytes(input)>MAX_INPUT_BYTES||
     await digest(input)!==input_digest)return rejected;
- if(!env.EMAIL||typeof env.EMAIL.send!=='function')
+ if(!env.EMAIL||typeof env.EMAIL.send!=='function'||!isEmailSender(env.EMAIL_SENDER))
    return {...identity,status:'rejected' as const,error_code:'email_not_configured'};
  try{
-   const result=await env.EMAIL.send({from:EMAIL_SENDER,to,subject,
+   const result=await env.EMAIL.send({from:env.EMAIL_SENDER,to,subject,
      ...(typeof text==='string'?{text}:{}),...(typeof html==='string'?{html}:{})});
    if(!nonempty(result?.messageId))return {...identity,status:'unknown' as const};
    const output={status:'accepted' as const,message_id:result.messageId};

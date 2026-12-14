@@ -96,7 +96,7 @@ test('real private RPC forwards near-limit UTF-8 structured Email to local nativ
  const email={to:'fixture@example.invalid',subject:'合成日报',text:'中文'.repeat(3000),html:'<p>'+ '报告'.repeat(1050)+'</p>'};
  const size=Buffer.byteLength(JSON.stringify(email));
  assert.equal(size,24384);
- const config=JSON.parse(wrangler);
+ const config=JSON.parse(readFileSync(new URL('../wrangler.generated.jsonc',import.meta.url),'utf8'));
  const caller=`export default {async fetch(request,env){
   const input=await request.json(), contract=await env.ACTIONS.getContract('email.send');
   const canonical=Object.fromEntries(Object.entries(input).sort(([a],[b])=>a.localeCompare(b,'en')));
@@ -106,7 +106,7 @@ test('real private RPC forwards near-limit UTF-8 structured Email to local nativ
  }}`;
  const mf=new Miniflare(convertV4MiniflareOptions({port:0,workers:[
   {name:'cloudflare-actions',modules:true,script,compatibilityDate,
-   email:{send_email:config.send_email},bindings:{CF_VERSION_METADATA:{id:version}}},
+   email:{send_email:config.send_email},bindings:{...config.vars,CF_VERSION_METADATA:{id:version}}},
   {name:'caller',modules:true,compatibilityDate,serviceBindings:{ACTIONS:{name:'cloudflare-actions',entrypoint:'ActionsEntrypoint'}},script:caller},
  ]}));
  try{
