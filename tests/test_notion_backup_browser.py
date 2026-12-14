@@ -40,7 +40,7 @@ class NativeBrowserTests(unittest.TestCase):
         view_id = "e" * 32 if wrong_view else ROOT["view_id"]
         slug_url = '/p/workspace/Actual-page-' + ROOT['id'] + '?v=' + view_id if slug or wrong_view else ''
         html = f"""<!doctype html><html><head><meta charset="utf-8"></head>
-        <body><h1>Actual page title</h1><div role="tab" aria-selected="{str(selected).lower()}">{view_name}</div>
+        <body><nav><div role="tablist" aria-label="Sidebar navigation"><div role="tab" aria-selected="true">Home</div></div></nav><main><h1>Actual page title</h1><div role="tablist"><div role="tab" aria-selected="{str(selected).lower()}">{view_name}</div></div></main>
         <button id="actions">操作</button>
         <div id="menu" role="listbox" hidden>
           <div role="option" id="choice">{'更多' if nested else '导出'}</div>

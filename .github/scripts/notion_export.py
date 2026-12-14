@@ -141,7 +141,10 @@ def export_one(context, root, target, timeout=240_000):
             # part of the backup contract. Require a selected native view tab.
             if parse_qs(current.query).get("v") != [root["view_id"]]:
                 raise BackupError("NOTION_VIEW_UNVERIFIED")
-            if page.get_by_role("tab", selected=True).count() != 1:
+            # Sidebar navigation has its own selected tab. Only the database
+            # view in the main content region determines the export scope.
+            selected_view = page.get_by_role("main").get_by_role("tablist").get_by_role("tab", selected=True)
+            if selected_view.count() != 1:
                 raise BackupError("NOTION_VIEW_UNVERIFIED")
         page.get_by_role("button", name="操作", exact=True).click(timeout=20_000)
         direct = page.get_by_role("option", name="导出", exact=True)
