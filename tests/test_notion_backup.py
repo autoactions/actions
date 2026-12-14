@@ -20,9 +20,11 @@ from unittest.mock import patch
 DB = "a" * 32
 P1 = "b" * 32
 P2 = "c" * 32
-ROOT = {"name": "Records", "id": DB, "databases": [DB],
-        "view": {"id": "d" * 32, "name": "All records"}}
+VIEW = "d" * 32
 DEST = "koofr:Backups/Notion"
+ROOT_URL = f"https://app.notion.com/p/{DB}?v={VIEW}"
+CONFIG = {"roots": {"Records": ROOT_URL}, "destination": DEST}
+ROOT = export.configuration(json.dumps(CONFIG))["roots"][0]
 
 
 def write_zip(path, missing=None, invalid_media=False, relation=P2, second_title="Second"):
@@ -144,7 +146,17 @@ class NativeArchiveTests(unittest.TestCase):
     def test_wrong_scope_is_rejected(self):
         write_zip(self.path)
         with self.assertRaisesRegex(export.BackupError, "EXPORT_SCOPE_MISSING"):
-            export.inspect_exports(self.root, [{**ROOT, "databases": ["e" * 32]}])
+            export.inspect_exports(self.root, [{**ROOT, "id": "e" * 32}])
+
+    def test_database_view_requires_root_csv_not_just_a_page(self):
+        with zipfile.ZipFile(self.path, "w") as archive:
+            archive.writestr(f"Records {DB}.md", "# Records")
+        with self.assertRaisesRegex(export.BackupError, "EXPORT_SCOPE_MISSING"):
+            export.inspect_exports(self.root, [ROOT])
+        page_root = {"name": "Records", "id": DB}
+        result = export.inspect_exports(self.root, [page_root])["Records"]
+        self.assertEqual(result["markdown"], 1)
+        self.assertEqual(result["databases"], {})
 
     def test_truncated_zip_is_rejected(self):
         write_zip(self.path)
@@ -152,12 +164,37 @@ class NativeArchiveTests(unittest.TestCase):
         with self.assertRaisesRegex(export.BackupError, "EXPORT_ARCHIVE_INVALID"):
             export.inspect_exports(self.root, [ROOT])
 
+    def test_config_derives_root_and_view_identity_from_links(self):
+        wiki_id = "e" * 32
+        cfg = {"roots": {
+            "Wiki": f"https://www.notion.so/Workspace-Wiki-{wiki_id}?source=copy_link",
+            "Records": ROOT_URL,
+            "Memories": f"https://notion.so/{P1}?v={P2}",
+        }, "destination": DEST}
+        self.assertEqual(export.configuration(json.dumps(cfg)), {
+            "roots": [{"name": "Wiki", "id": wiki_id},
+                      {"name": "Records", "id": DB, "view_id": VIEW},
+                      {"name": "Memories", "id": P1, "view_id": P2}],
+            "destination": DEST,
+        })
+        self.assertEqual(ROOT, {"name": "Records", "id": DB, "view_id": VIEW})
+
     def test_config_rejects_arbitrary_url_and_duplicate_roots(self):
-        cfg = {"roots": [ROOT], "destination": DEST}
-        self.assertEqual(export.configuration(json.dumps(cfg)), cfg)
-        for roots in ([{**ROOT, "id": "https://example.com"}], [ROOT, ROOT]):
-            with self.assertRaisesRegex(export.BackupError, "BACKUP_CONFIG_INVALID"):
-                export.configuration(json.dumps({**cfg, "roots": roots}))
+        for roots in (
+            [ROOT], {},
+            {"Records": f"https://example.com/{DB}"},
+            {"Records": f"https://app.notion.com@evil.example/{DB}"},
+            {"Records": f"http://app.notion.com/p/{DB}"},
+            {"Records": "https://app.notion.com/p/invalid"},
+            {"Records": f"https://app.notion.com/p/{DB}?v="},
+            {"Records": ROOT_URL + "&v=" + P1},
+            {"Records": ROOT_URL, "Other": ROOT_URL},
+            {"Records": ROOT_URL, "records": f"https://app.notion.com/p/{P1}"},
+            {"Records": {"url": ROOT_URL, "databases": [DB]}},
+        ):
+            with self.subTest(roots=roots):
+                with self.assertRaisesRegex(export.BackupError, "BACKUP_CONFIG_INVALID"):
+                    export.configuration(json.dumps({"roots": roots, "destination": DEST}))
 
     def test_standard_archive_contains_unmodified_native_zip(self):
         folder = self.root / "exports"

@@ -29,15 +29,18 @@ class NativeBrowserTests(unittest.TestCase):
                                                headless=True)
         self.addCleanup(self.browser.close)
 
-    def context(self, nested=False, selected=True, format_name="Markdown 和 CSV", download=True, rename=False, unnamed=False, slug=False):
+    def context(self, nested=False, selected=True, format_name="Markdown 和 CSV",
+                download=True, rename=False, unnamed=False, slug=False,
+                view_name="Renamed view", wrong_view=False):
         sub_label = 'Different control' if rename else '包含子页面'
         if unnamed:
             switches = f'<div><div>{sub_label}</div><input type="checkbox" id="sub" role="switch"></div><div><div>为子页面创建文件夹</div><input type="checkbox" id="folders" role="switch" checked disabled></div>'
         else:
             switches = f'<label>{sub_label}<input type="checkbox" id="sub" role="switch"></label><label>为子页面创建文件夹<input type="checkbox" id="folders" role="switch" checked disabled></label>'
-        slug_url = '/p/workspace/Actual-page-' + ROOT['id'] + '?v=' + ROOT['view']['id'] if slug else ''
+        view_id = "e" * 32 if wrong_view else ROOT["view_id"]
+        slug_url = '/p/workspace/Actual-page-' + ROOT['id'] + '?v=' + view_id if slug or wrong_view else ''
         html = f"""<!doctype html><html><head><meta charset="utf-8"></head>
-        <body><h1>Actual page title</h1><div role="tab" aria-selected="{str(selected).lower()}">All records</div>
+        <body><h1>Actual page title</h1><div role="tab" aria-selected="{str(selected).lower()}">{view_name}</div>
         <button id="actions">操作</button>
         <div id="menu" role="listbox" hidden>
           <div role="option" id="choice">{'更多' if nested else '导出'}</div>
@@ -49,7 +52,7 @@ class NativeBrowserTests(unittest.TestCase):
           <button id="submit">导出</button>
         </div>
         <script>
-        if ({str(slug).lower()}) history.replaceState(null, '', '{slug_url}');
+        if ({str(slug or wrong_view).lower()}) history.replaceState(null, '', '{slug_url}');
         const get = id => document.getElementById(id);
         get('actions').onclick = () => setTimeout(() => get('menu').hidden=false, 150);
         function open() {{ get('menu').hidden=true; get('submenu').hidden=true; get('dialog').hidden=false; }}
@@ -87,6 +90,8 @@ class NativeBrowserTests(unittest.TestCase):
         dest = self.folder / "not-written.zip"
         with self.assertRaisesRegex(export.BackupError, "NOTION_VIEW_UNVERIFIED"):
             export.export_one(self.context(selected=False), ROOT, dest, timeout=1000)
+        with self.assertRaisesRegex(export.BackupError, "NOTION_VIEW_UNVERIFIED"):
+            export.export_one(self.context(wrong_view=True), ROOT, dest, timeout=1000)
         with self.assertRaisesRegex(export.BackupError, "NOTION_EXPORT_SETTINGS_CHANGED"):
             export.export_one(self.context(format_name="HTML"), ROOT, dest, timeout=1000)
         self.assertFalse(dest.exists())

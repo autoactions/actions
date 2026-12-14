@@ -71,39 +71,54 @@ class BackupError(ValueError):
     """Non-sensitive reason; never include URLs, credentials or content."""
 
 
+def notion_id(value):
+    """Accept the compact or standard UUID form used by Notion links."""
+    if not isinstance(value, str):
+        raise ValueError()
+    value = value.lower()
+    if re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", value):
+        value = value.replace("-", "")
+    if not ID.fullmatch(value):
+        raise ValueError()
+    return value
+
+
 def configuration(raw):
     try:
         value = json.loads(raw)
         roots = value["roots"]
         destination = value["destination"]
-        if (set(value) != {"roots", "destination"} or not isinstance(roots, list)
+        if (set(value) != {"roots", "destination"} or not isinstance(roots, dict)
                 or not roots or not isinstance(destination, str)):
             raise ValueError()
-        names, page_ids, databases = set(), set(), set()
-        for root in roots:
-            if (not {"name", "id", "databases"} <= set(root)
-                    or set(root) - {"name", "id", "databases", "view"}
-                    or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,39}", root["name"])
-                    or not ID.fullmatch(root["id"])
-                    or not isinstance(root["databases"], list)
-                    or root["name"].casefold() in names or root["id"] in page_ids):
+        names, page_ids, normalized = set(), set(), []
+        for name, link in roots.items():
+            if (not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,39}", name)
+                    or name.casefold() in names or not isinstance(link, str)):
                 raise ValueError()
-            names.add(root["name"].casefold())
-            page_ids.add(root["id"])
-            for database in root["databases"]:
-                if not ID.fullmatch(database) or database in databases:
+            url = urlsplit(link)
+            if (url.scheme != "https" or url.netloc not in
+                    ("app.notion.com", "www.notion.so", "notion.so") or url.fragment):
+                raise ValueError()
+            slug = url.path.rstrip("/").rsplit("/", 1)[-1]
+            match = re.search(r"(?:^|-)([a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$", slug, re.I)
+            if not match:
+                raise ValueError()
+            page_id = notion_id(match[1])
+            if page_id in page_ids:
+                raise ValueError()
+            root = {"name": name, "id": page_id}
+            query = parse_qs(url.query, keep_blank_values=True)
+            if "v" in query:
+                if len(query["v"]) != 1:
                     raise ValueError()
-                databases.add(database)
-            if "view" in root:
-                view = root["view"]
-                if (set(view) != {"id", "name"} or not ID.fullmatch(view["id"])
-                        or not isinstance(view["name"], str) or not view["name"]):
-                    raise ValueError()
-        if not databases:
-            raise ValueError()
+                root["view_id"] = notion_id(query["v"][0])
+            names.add(name.casefold())
+            page_ids.add(page_id)
+            normalized.append(root)
         from artifact_upload import approved_target
         approved_target(destination + "/notion-backup.tar.gpg")
-        return value
+        return {"roots": normalized, "destination": destination}
     except (KeyError, TypeError, ValueError, AttributeError):
         raise BackupError("BACKUP_CONFIG_INVALID") from None
 
@@ -113,19 +128,20 @@ def export_one(context, root, target, timeout=240_000):
     page = context.new_page()
     try:
         url = "https://app.notion.com/p/" + root["id"]
-        if "view" in root:
-            url += "?v=" + root["view"]["id"]
+        if "view_id" in root:
+            url += "?v=" + root["view_id"]
         page.goto(url, wait_until="domcontentloaded", timeout=60_000)
         page.get_by_role("button", name="操作", exact=True).wait_for(timeout=60_000)
         current = urlsplit(page.url)
         slug = current.path.rstrip("/").rsplit("/", 1)[-1]
         if current.hostname != "app.notion.com" or not re.search(r"(?:^|-)" + root["id"] + "$", slug):
             raise BackupError("NOTION_TARGET_UNVERIFIED")
-        if "view" in root:
-            if parse_qs(current.query).get("v") != [root["view"]["id"]]:
+        if "view_id" in root:
+            # The URL identifies the configured view; its display name is not
+            # part of the backup contract. Require a selected native view tab.
+            if parse_qs(current.query).get("v") != [root["view_id"]]:
                 raise BackupError("NOTION_VIEW_UNVERIFIED")
-            tab = page.get_by_role("tab", name=root["view"]["name"], exact=True)
-            if tab.count() != 1 or tab.get_attribute("aria-selected") != "true":
+            if page.get_by_role("tab", selected=True).count() != 1:
                 raise BackupError("NOTION_VIEW_UNVERIFIED")
         page.get_by_role("button", name="操作", exact=True).click(timeout=20_000)
         direct = page.get_by_role("option", name="导出", exact=True)
@@ -249,7 +265,7 @@ def inspect_zip(path, root):
                             raise BackupError("EXPORT_ATTACHMENT_MISSING")
                         assets.add(target)
             if (root["id"] not in pages and root["id"] not in databases
-                    or not set(root["databases"]) <= set(databases)):
+                    or "view_id" in root and root["id"] not in databases):
                 raise BackupError("EXPORT_SCOPE_MISSING")
             result = {"markdown": sum(n.endswith(".md") for n in names),
                       "csv": sum(n.endswith(".csv") for n in names),

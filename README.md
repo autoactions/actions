@@ -79,20 +79,21 @@ The Task has no public destination, URL, credential or Profile parameters.
 Configure `NOTION_BACKUP_CONFIG` as an Owner-managed repository Variable:
 ```json
 {
-  "roots": [
-    {
-      "name": "Records",
-      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "view": {"id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "All records"},
-      "databases": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
-    }
-  ],
+  "roots": {
+    "Wiki": "https://app.notion.com/p/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "Records": "https://app.notion.com/p/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb?v=cccccccccccccccccccccccccccccccc"
+  },
   "destination": "Storage:Backups/Notion"
 }
 ```
-Use the actual root and complete-view IDs; include all expected databases
-under each selected root. The current owner-specific configuration is not
-part of this repository. The supported native export UI currently uses
+Use a stable archive name for each Notion page or complete database view link.
+The Task derives page and view identities from the links; do not configure
+view names or nested database IDs. The first real export is independently
+compared with its online source. Routine backups check the configured root,
+exported database rows, internal references and attachments; they cannot
+guarantee detection of a silently omitted, unreferenced nested database.
+The current owner-specific configuration is not part of this repository.
+The supported native export UI currently uses
 Chinese labels. Unknown menu or export settings fail rather than exporting
 a different format or view. No private Notion export endpoint or API token
 is used.
