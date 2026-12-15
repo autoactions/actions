@@ -13,6 +13,7 @@ from artifact_destination import DestinationUnverified, approved_remote_path, pl
 from feishu_export.exporter import FeishuExportError, _feishu_url, export_document
 from media_download import MediaError, download_media
 from web_screenshot import ScreenshotError, capture_screenshot
+import artifact_task_report as report
 
 TASKS = {"media-download", "feishu-export", "web-screenshot"}
 
@@ -97,7 +98,10 @@ def artifact_names(kind, root):
         fingerprint(root / names[0])
     if not names:
         raise TaskError("ARTIFACT_UNVERIFIED")
-    return sorted(names)
+    subtitle_suffixes = {".ass", ".lrc", ".srt", ".vtt"}
+    return sorted(names, key=lambda name: (
+        Path(name).suffix.lower() in subtitle_suffixes, name.casefold()
+    ))
 
 
 def upload(kind, request, root, remote_path, config):
@@ -105,25 +109,40 @@ def upload(kind, request, root, remote_path, config):
     names = artifact_names(kind, root)
     targets = plan_targets({"downloads": [{"destination_dir": request["destination_dir"]}]},
                            [names], base)
+    if not targets:
+        raise TaskError("ARTIFACT_UNVERIFIED")
+    report.produced(None, names)
     store = RcloneArtifactStore(shutil.which("rclone"), config, remote)
-    for target in targets:
-        status = store.upload(root / target["source_file"],
+    for index, target in enumerate(targets):
+        name = target["source_file"]
+        report.begin_upload(None, name, len(targets) - index - 1)
+        status = store.upload(root / name,
                               remote + ":" + target["remote_target"])
+        report.record_upload(None, name, status, len(targets) - index - 1)
         print("ARTIFACT_" + status.upper())
+    report.complete()
     return len(targets)
 
 
 def main():
+    phase = "validate"
     try:
         phase, kind = sys.argv[1:3]
         if phase == "validate":
+            report.initialize()
             read_event(kind)
+            report.set_stage(None, "prepare")
         elif phase == "prepare":
+            report.set_stage(None, "prepare")
             request = read_event(kind)
-            approved_remote_path(os.environ["DOWNLOAD_REMOTE_PATH"])
+            approved_remote_path(os.getenv("DOWNLOAD_REMOTE_PATH", ""))
+            if not os.getenv("RCLONE_CONFIG_CONTENT"):
+                raise TaskError("REMOTE_UNAVAILABLE")
             with open(sys.argv[3], "x", encoding="utf-8") as out:
                 json.dump(request, out)
         elif phase in {"produce", "upload"}:
+            if phase == "upload":
+                report.set_stage(None, "upload")
             with open(sys.argv[3], encoding="utf-8") as stream:
                 request = validate(kind, json.load(stream))
             root = Path(sys.argv[4])
@@ -139,10 +158,17 @@ def main():
     except (MediaError, ScreenshotError, FeishuExportError, UploadError, InvalidArtifactInput,
             DestinationUnverified, TaskError) as error:
         code = str(error)
-        print("ARTIFACT_TASK_FAILED:" + (code if re.fullmatch(r"[A-Z][A-Z0-9_]{0,79}", code)
-                                         else "TASK_FAILED"), file=sys.stderr)
+        safe_code = code if re.fullmatch(r"[A-Z][A-Z0-9_]{0,79}", code) else "TASK_FAILED"
+        unknown = phase == "upload" and (
+            safe_code in {"REMOTE_UNKNOWN", "REMOTE_UNVERIFIED"} or
+            (not isinstance(error, UploadError) and report.has_current_file())
+        )
+        report.fail(None, phase, safe_code, unknown=unknown)
+        print("ARTIFACT_TASK_FAILED:" + safe_code, file=sys.stderr)
         return 2
     except Exception:
+        unknown = phase == "upload" and report.has_current_file()
+        report.fail(None, phase, "TASK_FAILED", unknown=unknown)
         print("ARTIFACT_TASK_FAILED:TASK_FAILED", file=sys.stderr)
         return 2
 

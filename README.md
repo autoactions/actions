@@ -64,6 +64,19 @@ overwrite files; native create-only protection applies to these three Tasks and
 the shared Session helper, not to arbitrary external writers. These Tasks require actual
 execution-repository acceptance before production exposure.
 
+
+The three Tasks return a signed structured business report separately from
+the physical GitHub Run status, following the existing Cloud Transfer report
+semantics. Status is `succeeded`, `failed` or `unknown`; outcome is `uploaded`,
+`partial`, `failed` or `unknown`. The report records new uploads,
+identical existing files, a bounded
+list of verified filenames, the failed or uncertain file, a safe reason code
+and the recovery condition. Upload stops at the first failure or unknown
+result; reconcile an unknown destination before retrying. Workflow exposes
+this report only when a Published Plan explicitly selects the Task output.
+Changing the declared output schema changes the reviewed Action contract. The report does not replace the physical Run
+status or authorize downstream Workflow steps; both are evaluated separately.
+
 ### Notion native backup (Spec #231)
 
 `notion-backup` is an Owner-configured GitHub Task, not a browser Session or

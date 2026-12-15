@@ -49,6 +49,21 @@ class ArtifactTaskTests(unittest.TestCase):
             self.assertEqual("ARTIFACT_TASK_FAILED:"+code, line)
             self.assertRegex(line, pattern)
 
+    def test_prepare_reports_missing_remote_config_without_exposing_secret(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(task, "read_event", return_value=self.request), \
+                patch.dict(os.environ, {
+                    "DOWNLOAD_REMOTE_PATH": "koofr:Downloads",
+                    "RCLONE_CONFIG_CONTENT": "",
+                }, clear=False), \
+                patch.object(sys, "argv", [
+                    "artifact_task.py", "prepare", "media-download",
+                    str(Path(tmp) / "request.json"),
+                ]), redirect_stderr(io.StringIO()) as output:
+            self.assertEqual(task.main(), 2)
+        self.assertEqual(output.getvalue().strip(),
+                         "ARTIFACT_TASK_FAILED:REMOTE_UNAVAILABLE")
+
     def test_media_and_screenshot_reuse_modules(self):
         root = Path("/unused")
         request = task.validate("media-download", self.request)
@@ -70,7 +85,7 @@ class ArtifactTaskTests(unittest.TestCase):
                 factory.return_value.upload.return_value = "verified"
                 self.assertEqual(task.upload("media-download", self.request, root, "koofr:Downloads", "/config"), 2)
                 self.assertEqual([c.args[1] for c in factory.return_value.upload.call_args_list],
-                                 ["koofr:Downloads/test/one/video.en.vtt", "koofr:Downloads/test/one/video.mp4"])
+                                 ["koofr:Downloads/test/one/video.mp4", "koofr:Downloads/test/one/video.en.vtt"])
             (root / "unexpected.mp4").symlink_to("/etc/passwd")
             with self.assertRaises(ValueError):
                 task.artifact_names("media-download", root)
@@ -98,7 +113,12 @@ class ArtifactTaskTests(unittest.TestCase):
             self.assertLess(validate, secret)
             self.assertLess(secret, execute)
             self.assertNotIn("inputs.source_url }}", yml)
-            self.assertNotIn("continue-on-error", yml)
+            self.assertEqual(yml.count("continue-on-error: true"), 1)
+            runner_section = yml.split("- name: Produce and upload verified isolated artifact", 1)[1].split(
+                "- name: Submit signed Artifact Task report", 1
+            )[0]
+            self.assertNotIn("continue-on-error", runner_section)
+            self.assertIn("if: always() && steps.validate.outcome != 'skipped'", yml)
 
 
 if __name__ == "__main__":
