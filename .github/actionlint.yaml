@@ -1,0 +1,15 @@
+# GitHub supports queue:max; actionlint v1.7.7 and v1.7.12 do not yet.
+# Remove this exception when the pinned linter supports the native field.
+paths:
+  .github/workflows/openlist.yml:
+    ignore:
+      - '^unexpected key "queue" for "concurrency" section\.'
+  .github/workflows/cloud-download.yml:
+    ignore:
+      - '^unexpected key "queue" for "concurrency" section\.'
+  .github/workflows/cloud-transfer.yml:
+    ignore:
+      - '^unexpected key "queue" for "concurrency" section\.'
+  .github/workflows/openlist-admin-reset.yml:
+    ignore:
+      - '^unexpected key "queue" for "concurrency" section\.'

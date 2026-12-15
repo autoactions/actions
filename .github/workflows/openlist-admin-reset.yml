@@ -18,6 +18,7 @@ jobs:
     concurrency:
       group: openlist-persistent-database
       cancel-in-progress: false
+      queue: max
     steps:
       - name: Confirm explicit main-branch password recovery
         shell: bash

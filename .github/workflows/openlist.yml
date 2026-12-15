@@ -44,6 +44,7 @@ jobs:
     concurrency:
       group: openlist-persistent-database
       cancel-in-progress: false
+      queue: max
     env:
       ATTEMPT_ID: ${{ inputs.attempt_id }}
       DISPATCH_ID: ${{ inputs.dispatch_id }}
