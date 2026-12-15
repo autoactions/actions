@@ -111,3 +111,21 @@ test('ambiguous upstream acknowledgements and transport errors are unknown, with
  assert.equal(error.status,'unknown');
  assert.equal(sends,ambiguous.length+1);
 });
+
+test('flat reviewed JSON and historical notification envelope preserve the same digest, payload and receipts',async()=>{
+ const contract=await getContract(env);
+ const notification={body:'hello',title:'Test',badge:2};
+ const metadata={invocation_id:'c4fb8b5e-0202-42fd-9df9-ff06e9f7ab6c',...contract,input_digest:await digest(notification)};
+ const mock=async(_url:RequestInfo|URL,init?:RequestInit)=>{
+  const outer=JSON.parse(String(init?.body));
+  const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(env.BARK_ENCRYPTION_KEY),{name:'AES-GCM'},false,['decrypt']);
+  const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:new TextEncoder().encode(outer.iv)},key,Uint8Array.from(atob(outer.ciphertext),c=>c.charCodeAt(0)));
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(plain)),notification);
+  return new Response('{"code":200}',{status:200});
+ };
+ for(const input of [{...metadata,...notification},{...metadata,notification}])
+  assert.deepEqual(await sendNotification(env,input,mock),{status:'accepted',input_digest:metadata.input_digest});
+ for(const input of [{...metadata,...notification,notification},{...metadata,...notification,device_key:'other'},
+  {...metadata,...notification,body:'changed'},{...metadata,notification,body:'changed'}])
+  assert.equal((await sendNotification(env,input,async()=>{throw Error('unexpected_send');})).status,'rejected');
+});

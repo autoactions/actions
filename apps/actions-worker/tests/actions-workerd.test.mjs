@@ -69,8 +69,7 @@ test('one real workerd Service Binding exposes only retained Actions and zero re
  }finally{await mf.dispose();}
 });
 
-test('unified workerd binding forwards one encrypted Bark notification to fixed endpoint',async()=>{
- const note={body:'Spec 21 isolated test',title:'Encrypted'};
+test('real workerd binding accepts flat Bark input and the historical envelope with unchanged receipts',async()=>{
  const caller=`export default {async fetch(request,env){
   const notification={body:'Spec 21 isolated test',title:'Encrypted'};
   const data=new TextEncoder().encode(JSON.stringify(notification));
@@ -79,15 +78,20 @@ test('unified workerd binding forwards one encrypted Bark notification to fixed 
   const contract=await env.ACTIONS.getContract('bark.send_notification');
   const result=await env.ACTIONS.execute('bark.send_notification',{
    invocation_id:'${requestId}',deployment_id:contract.deployment_id,
-   contract_digest:contract.contract_digest,input_digest:digest,notification});
+   contract_digest:contract.contract_digest,input_digest:digest,
+   ...(new URL(request.url).searchParams.has('legacy')?{notification}:notification)});
   return Response.json(result);
  }};`;
  const {mf,external}=fixture(caller);
  try{
-  const reply=await(await(await mf.getWorker('caller')).fetch('https://caller.example/')).json();
+  const client=await mf.getWorker('caller');
+  const reply=await(await client.fetch('https://caller.example/')).json();
   assert.equal(reply.status,'accepted');
   assert.equal(external(),1);
   assert.equal(reply.input_digest.length,64);
+  const legacy=await(await client.fetch('https://caller.example/?legacy=1')).json();
+  assert.deepEqual(legacy,reply);
+  assert.equal(external(),2);
  }finally{await mf.dispose();}
 });
 

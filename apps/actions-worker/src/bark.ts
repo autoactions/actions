@@ -14,7 +14,7 @@ export const ACTION_MANIFEST=Object.freeze({
 });
 export type Env={BARK_DEVICE_KEY:string;BARK_ENCRYPTION_KEY:string;CF_VERSION_METADATA?:{id:string}};
 export type Invocation={invocation_id:string;deployment_id:string;contract_digest:string;
- input_digest:string;notification:Record<string,unknown>};
+ input_digest:string;[key:string]:unknown};
 export class BarkError extends Error{code:string;constructor(code:string){super(code);this.code=code;}}
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const hex64=/^[a-f0-9]{64}$/;
@@ -110,7 +110,13 @@ export async function sendNotification(env:Env,input:Invocation,dispatch:typeof 
   const contract=await getContract(env,manifest);
   if(input.deployment_id!==contract.deployment_id||input.contract_digest!==contract.contract_digest)
    throw new BarkError('contract_mismatch');
-  const notification=validateNotification(input.notification);
+  // The public Manifest describes the flat business input. Accept the old
+  // envelope solely for already deployed consumers and rollback; both shapes
+  // enter the same validation, digest and encrypted transport path.
+  const {invocation_id:_,deployment_id:__,contract_digest:___,input_digest:____,...business}=input;
+  const wrapped=Object.hasOwn(business,'notification');
+  if(wrapped&&Object.keys(business).length!==1)throw new BarkError('invalid_invocation');
+  const notification=validateNotification(wrapped?business.notification:business);
   if(await digest(notification)!==input.input_digest)throw new BarkError('input_digest_mismatch');
   body=await encryptedRequest(env,notification);
  }catch(error){
