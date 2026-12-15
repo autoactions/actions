@@ -14,11 +14,19 @@ SPEC = importlib.util.spec_from_file_location("session_action", PATH)
 assert SPEC is not None and SPEC.loader is not None
 session = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(session)
+import github_action as action
+
+
+def assert_status(stage):
+    if stage == "ready":
+        session.assert_ready()
+    else:
+        action.assert_status(stage)
 
 ATTEMPT = "11111111-1111-4111-8111-111111111111"
 DISPATCH = "22222222-2222-4222-8222-222222222222"
 AUDIENCE = "workflow-github-action"
-REAL_DISCOVER_AUDIENCE = session.discover_audience
+REAL_DISCOVER_AUDIENCE = action.discover_audience
 
 
 
@@ -38,7 +46,7 @@ class SessionProtocolTests(unittest.TestCase):
     def setUp(self):
         # Existing protocol tests isolate signed Claim transport from the
         # separate, independently tested public discovery request.
-        patcher = mock.patch.object(session, "discover_audience", return_value=AUDIENCE)
+        patcher = mock.patch.object(action, "discover_audience", return_value=AUDIENCE)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -51,9 +59,28 @@ class SessionProtocolTests(unittest.TestCase):
             "RUNNER_TEMP": tempfile.gettempdir(),
         }
 
+    def test_task_protocol_can_run_without_any_session_module(self):
+        import subprocess
+        import shutil
+        with tempfile.TemporaryDirectory() as directory:
+            standalone = Path(directory) / "github_action.py"
+            shutil.copyfile(PATH.with_name("github_action.py"), standalone)
+            # A valid Task operation must reach the existing identity check,
+            # without importing any Session code or accessing the network.
+            for stage in ("claim", "result"):
+                with self.subTest(stage=stage):
+                    completed = subprocess.run(
+                        [sys.executable, str(standalone), stage],
+                        env={**os.environ, "ATTEMPT_ID": ""},
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertEqual(completed.returncode, 1)
+                    self.assertIn("configuration_invalid", completed.stderr)
+                    self.assertNotIn("ModuleNotFoundError", completed.stderr)
+
     def test_configuration_checks_strict_server_identity(self):
         with mock.patch.dict(os.environ, self.settings(), clear=True):
-            self.assertEqual(session.configuration(),
+            self.assertEqual(action.configuration(),
                              (ATTEMPT, AUDIENCE, "https://example.test/github/action/claim"))
         for name, value in [
             ("CAPABILITY_ID", "github.other"),
@@ -67,7 +94,7 @@ class SessionProtocolTests(unittest.TestCase):
             changed[name] = value
             with mock.patch.dict(os.environ, changed, clear=True):
                 with self.subTest(name=name, value=value), self.assertRaises(ValueError):
-                    session.configuration()
+                    action.configuration()
 
     @unittest.skipUnless(os.name == "posix", "Web Session private POSIX files")
     def test_tunnel_credentials_use_oidc_and_private_token_file(self):
@@ -83,8 +110,8 @@ class SessionProtocolTests(unittest.TestCase):
             stdout = io.StringIO()
             with mock.patch.dict(os.environ, env, clear=True), \
                  mock.patch.object(session, "session_deadline", return_value=10**10), \
-                 mock.patch.object(session, "github_token", return_value="signed-jwt"), \
-                 mock.patch.object(session.OPENER, "open", return_value=reply) as opening, \
+                 mock.patch.object(action, "github_token", return_value="signed-jwt"), \
+                 mock.patch.object(action.OPENER, "open", return_value=reply) as opening, \
                  contextlib.redirect_stdout(stdout):
                 session.prepare_tunnel_credentials()
                 request = opening.call_args.args[0]
@@ -110,23 +137,23 @@ class SessionProtocolTests(unittest.TestCase):
             data = {"result": "tunnel_credentials", "origin": origin, "token": "fixture"}
             with mock.patch.dict(os.environ, env, clear=True), \
                  mock.patch.object(session, "session_deadline", return_value=10**10), \
-                 mock.patch.object(session, "github_token", return_value="signed-jwt"):
+                 mock.patch.object(action, "github_token", return_value="signed-jwt"):
                 for change in [{"origin": "https://chrome.sessions.example.invalid"},
                                {"origin": "https://ubuntu.trycloudflare.com"},
                                {"origin": origin + "/evil"}, {"token": "bad\nsecret"},
                                {"unexpected": True}]:
                     with self.subTest(change=change), \
-                         mock.patch.object(session.OPENER, "open", return_value=_MemoryReply({**data, **change})):
+                         mock.patch.object(action.OPENER, "open", return_value=_MemoryReply({**data, **change})):
                         with self.assertRaisesRegex(ValueError, "credential_unavailable"):
                             session.prepare_tunnel_credentials()
                     self.assertFalse((Path(path) / "session-tunnel-credentials").exists())
                 with mock.patch.object(session, "session_deadline", return_value=0), \
-                     mock.patch.object(session.OPENER, "open") as opening:
+                     mock.patch.object(action.OPENER, "open") as opening:
                     with self.assertRaisesRegex(ValueError, "session_expired"):
                         session.prepare_tunnel_credentials()
                     opening.assert_not_called()
                 os.environ["GITHUB_WORKFLOW"] = "media-download"
-                with mock.patch.object(session.OPENER, "open") as opening:
+                with mock.patch.object(action.OPENER, "open") as opening:
                     with self.assertRaisesRegex(ValueError, "service_invalid"):
                         session.prepare_tunnel_credentials()
                     opening.assert_not_called()
@@ -145,9 +172,9 @@ class SessionProtocolTests(unittest.TestCase):
             }
             response = _MemoryReply({"result": "recorded"})
             with mock.patch.dict(os.environ, env, clear=True), \
-                 mock.patch.object(session, "github_token", return_value="signed-jwt"), \
-                 mock.patch.object(session.OPENER, "open", return_value=response) as opening:
-                session.submit_result()
+                 mock.patch.object(action, "github_token", return_value="signed-jwt"), \
+                 mock.patch.object(action.OPENER, "open", return_value=response) as opening:
+                action.submit_result()
             request = opening.call_args.args[0]
             self.assertEqual(request.full_url, "https://example.test/github/action/result")
             self.assertEqual(request.get_header("Authorization"), "Bearer signed-jwt")
@@ -170,9 +197,9 @@ class SessionProtocolTests(unittest.TestCase):
             response = _MemoryReply({"result": "recorded"})
             with mock.patch.dict(os.environ, env, clear=True), \
                  mock.patch.object(session.os, "getuid", None, create=True), \
-                 mock.patch.object(session, "github_token", return_value="signed-jwt"), \
-                 mock.patch.object(session.OPENER, "open", return_value=response):
-                session.submit_result()
+                 mock.patch.object(action, "github_token", return_value="signed-jwt"), \
+                 mock.patch.object(action.OPENER, "open", return_value=response):
+                action.submit_result()
 
     def test_signed_result_does_not_replay_ambiguous_post(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -187,10 +214,10 @@ class SessionProtocolTests(unittest.TestCase):
                 "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "request-secret",
             }
             with mock.patch.dict(os.environ, env, clear=True), \
-                 mock.patch.object(session, "github_token", return_value="signed-jwt"), \
-                 mock.patch.object(session.OPENER, "open", side_effect=OSError("transport")) as opening:
-                with self.assertRaises(session.SafeProtocolError):
-                    session.submit_result()
+                 mock.patch.object(action, "github_token", return_value="signed-jwt"), \
+                 mock.patch.object(action.OPENER, "open", side_effect=OSError("transport")) as opening:
+                with self.assertRaises(action.SafeProtocolError):
+                    action.submit_result()
             self.assertEqual(opening.call_count, 1)
 
     def test_signed_result_rejects_world_readable_or_oversized_receipt(self):
@@ -210,17 +237,17 @@ class SessionProtocolTests(unittest.TestCase):
                 result_path.write_text(content, encoding="utf-8")
                 result_path.chmod(mode)
                 with mock.patch.dict(os.environ, env, clear=True), \
-                     mock.patch.object(session, "github_token") as token, \
-                     mock.patch.object(session.OPENER, "open") as opening:
-                    with self.assertRaises(session.SafeProtocolError):
-                        session.submit_result()
+                     mock.patch.object(action, "github_token") as token, \
+                     mock.patch.object(action.OPENER, "open") as opening:
+                    with self.assertRaises(action.SafeProtocolError):
+                        action.submit_result()
                 token.assert_not_called()
                 opening.assert_not_called()
 
     def test_discovery_uses_claim_origin_and_rejects_invalid_responses(self):
         claim="https://example.test/github/action/claim"
         response=_MemoryReply({"audience":AUDIENCE})
-        with mock.patch.object(session.OPENER,"open",return_value=response) as opening:
+        with mock.patch.object(action.OPENER,"open",return_value=response) as opening:
             self.assertEqual(REAL_DISCOVER_AUDIENCE(claim),AUDIENCE)
             self.assertEqual(opening.call_args.args[0].full_url,
                              "https://example.test/github/action/config")
@@ -231,18 +258,18 @@ class SessionProtocolTests(unittest.TestCase):
                          _MemoryReply({"audience":AUDIENCE,"extra":1}),
                          _MemoryReply([AUDIENCE]),
                          _MemoryReply({"audience":"workflow-github-x"+"a"*300})):
-            with mock.patch.object(session.OPENER,"open",return_value=response):
-                with self.assertRaises(session.SafeProtocolError):
+            with mock.patch.object(action.OPENER,"open",return_value=response):
+                with self.assertRaises(action.SafeProtocolError):
                     REAL_DISCOVER_AUDIENCE(claim)
         for unsafe in ("http://example.test/github/action/claim",
                        "https://evil@example.test/github/action/claim",
                        "https://example.test/github/action/claim?token=x"):
-            with mock.patch.object(session.OPENER,"open") as opening:
-                with self.assertRaises(session.SafeProtocolError):
+            with mock.patch.object(action.OPENER,"open") as opening:
+                with self.assertRaises(action.SafeProtocolError):
                     REAL_DISCOVER_AUDIENCE(unsafe)
                 opening.assert_not_called()
-        with mock.patch.object(session.OPENER,"open",side_effect=ConnectionResetError("private")):
-            with self.assertRaisesRegex(session.SafeProtocolError,"audience_discovery_unavailable"):
+        with mock.patch.object(action.OPENER,"open",side_effect=ConnectionResetError("private")):
+            with self.assertRaisesRegex(action.SafeProtocolError,"audience_discovery_unavailable"):
                 REAL_DISCOVER_AUDIENCE(claim)
 
     def test_signed_claim_and_ready_are_separate_and_do_not_log_tokens(self):
@@ -279,11 +306,11 @@ class SessionProtocolTests(unittest.TestCase):
         settings["ACTIONS_ID_TOKEN_REQUEST_URL"] = "https://oidc.actions.example/token"
         settings["ACTIONS_ID_TOKEN_REQUEST_TOKEN"] = "ONLY-GITHUB-SECRET"
         with mock.patch.dict(os.environ, settings, clear=True):
-            with mock.patch.object(session.OPENER, "open", side_effect=open_request):
+            with mock.patch.object(action.OPENER, "open", side_effect=open_request):
                 out = io.StringIO()
                 with redirect_stdout(out):
-                    session.assert_status("claim")
-                    session.assert_status("ready")
+                    assert_status("claim")
+                    assert_status("ready")
         self.assertTrue(visited[1].full_url.endswith("/github/action/claim"))
         self.assertTrue(visited[3].full_url.endswith("/github/action/ready"))
         self.assertNotIn(issued["value"], out.getvalue())
@@ -304,9 +331,9 @@ class SessionProtocolTests(unittest.TestCase):
                 raise urllib.error.HTTPError(req.full_url, 503, "pending", {}, None)
             return _MemoryReply({"result": "claimed"})
         with mock.patch.dict(os.environ, settings, clear=True):
-            with mock.patch.object(session.OPENER, "open", side_effect=respond):
+            with mock.patch.object(action.OPENER, "open", side_effect=respond):
                 with mock.patch.object(session.time, "sleep") as sleeper:
-                    session.assert_status("claim")
+                    assert_status("claim")
                     self.assertEqual(sleeper.call_count, 2)
         self.assertEqual(len(calls), 3)
         self.assertTrue(all(url.endswith("/github/action/claim") for url in calls))
@@ -318,10 +345,10 @@ class SessionProtocolTests(unittest.TestCase):
             denied.append(req.full_url)
             raise urllib.error.HTTPError(req.full_url, 403, "forbidden", {}, None)
         with mock.patch.dict(os.environ, settings, clear=True):
-            with mock.patch.object(session.OPENER, "open", side_effect=deny):
+            with mock.patch.object(action.OPENER, "open", side_effect=deny):
                 with mock.patch.object(session.time, "sleep") as sleeper:
                     with self.assertRaises(ValueError):
-                        session.assert_status("claim")
+                        assert_status("claim")
                     sleeper.assert_not_called()
         self.assertEqual(len(denied), 1)
 
@@ -336,9 +363,9 @@ class SessionProtocolTests(unittest.TestCase):
             calls.append(req.full_url)
             return _MemoryReply({"result": "already_claimed"})
         with mock.patch.dict(os.environ, settings, clear=True):
-            with mock.patch.object(session.OPENER, "open", side_effect=respond):
+            with mock.patch.object(action.OPENER, "open", side_effect=respond):
                 with mock.patch.object(session.time, "sleep") as sleeper:
-                    session.assert_status("claim")
+                    assert_status("claim")
                     sleeper.assert_not_called()
         self.assertEqual(len(calls), 1)
         self.assertTrue(calls[0].endswith("/github/action/claim"))
@@ -373,11 +400,11 @@ class SessionProtocolTests(unittest.TestCase):
                         raise outcome
                     return outcome
                 with mock.patch.dict(os.environ, settings, clear=True):
-                    with mock.patch.object(session.OPENER, "open", side_effect=respond):
+                    with mock.patch.object(action.OPENER, "open", side_effect=respond):
                         with mock.patch.object(session.time, "sleep") as sleep:
                             output = io.StringIO()
                             with redirect_stdout(output):
-                                session.assert_status(stage)
+                                assert_status(stage)
                             expected = 1 if isinstance(failure, _MemoryReply) else 2
                             self.assertEqual(len(calls), expected)
                             self.assertEqual(sleep.call_count, expected - 1)
@@ -387,7 +414,7 @@ class SessionProtocolTests(unittest.TestCase):
     def test_signed_protocol_uses_no_redirect_opener(self):
         # The opener must override urllib's default automatic redirect
         # handler, which otherwise may forward Bearer authentication.
-        handlers = session.OPENER.handlers
+        handlers = action.OPENER.handlers
         candidates = [h for h in handlers
                       if isinstance(h, session.urllib.request.HTTPRedirectHandler)]
         self.assertEqual(len(candidates), 1)
@@ -408,10 +435,10 @@ class SessionProtocolTests(unittest.TestCase):
                 raise ConnectionResetError("lost initial reply")
             raise urllib.error.HTTPError(request.full_url, 403, "denied", {}, None)
         with mock.patch.dict(os.environ, settings, clear=True):
-            with mock.patch.object(session.OPENER, "open", side_effect=respond):
+            with mock.patch.object(action.OPENER, "open", side_effect=respond):
                 with mock.patch.object(session.time, "sleep") as sleep:
                     with self.assertRaises(ValueError):
-                        session.assert_status("claim")
+                        assert_status("claim")
                     self.assertEqual(sleep.call_count, 1)
         self.assertEqual(len(attempts), 2)
 
@@ -429,9 +456,9 @@ class SessionProtocolTests(unittest.TestCase):
                 raise urllib.error.HTTPError(req.full_url, 503, "temporary", {}, None)
             return _MemoryReply({"result": "ready"})
         with mock.patch.dict(os.environ, settings, clear=True):
-            with mock.patch.object(session.OPENER, "open", side_effect=respond):
+            with mock.patch.object(action.OPENER, "open", side_effect=respond):
                 with mock.patch.object(session.time, "sleep") as sleeper:
-                    session.assert_status("ready")
+                    assert_status("ready")
         self.assertEqual(len(attempts), 3)
         self.assertEqual(sleeper.call_count, 2)
 
@@ -446,9 +473,9 @@ class SessionProtocolTests(unittest.TestCase):
             calls.append(req.full_url)
             return _MemoryReply({"result": "already_ready"})
         with mock.patch.dict(os.environ, settings, clear=True):
-            with mock.patch.object(session.OPENER, "open", side_effect=respond):
+            with mock.patch.object(action.OPENER, "open", side_effect=respond):
                 with mock.patch.object(session.time, "sleep") as sleeper:
-                    session.assert_status("ready")
+                    assert_status("ready")
                     sleeper.assert_not_called()
                     self.assertEqual(len(calls), 1)
 
@@ -464,10 +491,10 @@ class SessionProtocolTests(unittest.TestCase):
             calls.append(req.full_url)
             raise urllib.error.HTTPError(req.full_url, 403, "forbidden", {}, None)
         with mock.patch.dict(os.environ, settings, clear=True):
-            with mock.patch.object(session.OPENER, "open", side_effect=respond):
+            with mock.patch.object(action.OPENER, "open", side_effect=respond):
                 with mock.patch.object(session.time, "sleep") as sleeper:
                     with self.assertRaises(ValueError):
-                        session.assert_status("ready")
+                        assert_status("ready")
         self.assertEqual(len(calls), 1)
         sleeper.assert_not_called()
 
@@ -499,10 +526,10 @@ class SessionProtocolTests(unittest.TestCase):
 
                 output = io.StringIO()
                 with mock.patch.dict(os.environ, settings, clear=True):
-                    with mock.patch.object(session.OPENER, "open", side_effect=respond):
-                        with mock.patch.object(session.sys, "argv", ["session_action.py", "claim"]):
+                    with mock.patch.object(action.OPENER, "open", side_effect=respond):
+                        with mock.patch.object(session.sys, "argv", ["github_action.py", "claim"]):
                             with redirect_stderr(output), self.assertRaises(SystemExit) as exit_status:
-                                session.main()
+                                action.main()
                 self.assertEqual(exit_status.exception.code, 1)
                 self.assertIn(expected, output.getvalue())
                 self.assertNotIn("SECRET-NEVER-LOG", output.getvalue())
@@ -564,6 +591,7 @@ class SessionProtocolTests(unittest.TestCase):
                     "RUNNER_TEMP":root, "GITHUB_OUTPUT":str(output),
                     "SESSION_BROWSER_CACHE_READY":cache}, clear=True), \
                     mock.patch.dict(sys.modules, {"session_idle":fake_idle}), \
+                    mock.patch.object(action, "reviewed_runner", return_value=True), \
                     mock.patch.object(session, "recorded_start", return_value=1000), \
                     mock.patch.object(session, "ready_timestamp", return_value=1001), \
                     mock.patch.object(session.time, "time", return_value=1002), \

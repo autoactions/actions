@@ -58,7 +58,7 @@ jobs:
       - name: Record Runner-local lifetime
         run: python3 .github/scripts/session_action.py start
       - name: Claim pinned GitHub physical Run
-        run: python3 .github/scripts/session_action.py claim
+        run: python3 .github/scripts/github_action.py claim
       - name: Begin optional rclone-only CLI preparation without Secrets
         continue-on-error: true
         run: python3 .github/scripts/session_cli_prepare.py start-rclone

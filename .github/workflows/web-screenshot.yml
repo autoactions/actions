@@ -58,7 +58,7 @@ jobs:
           WORKFLOW_ACTION_CLAIM_URL: ${{ vars.WORKFLOW_ACTION_CLAIM_URL }}
         run: |
           set -euo pipefail
-          python3 .github/scripts/session_action.py claim
+          python3 .github/scripts/github_action.py claim
 
       - name: Validate public-source artifact request
         shell: bash

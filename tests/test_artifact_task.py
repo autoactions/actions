@@ -90,7 +90,7 @@ class ArtifactTaskTests(unittest.TestCase):
             yml = (ROOT / ".github/workflows" / (kind + ".yml")).read_text()
             self.assertIn('WORKFLOW_ACTION_PUBLIC: "true"', yml)
             self.assertIn('WORKFLOW_ACTION_TYPE: task', yml)
-            claim = yml.index("session_action.py claim")
+            claim = yml.index("github_action.py claim")
             validate = yml.index("artifact_task.py validate " + kind)
             secret = yml.index("secrets.RCLONE_CONFIG")
             execute = yml.index("artifact-task-runner.sh " + kind)

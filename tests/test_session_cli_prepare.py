@@ -18,7 +18,7 @@ class PreparationTests(unittest.TestCase):
         for name in ("ubuntu", "windows"):
             with self.subTest(name=name):
                 workflow = (ROOT / ".github/workflows" / f"{name}.yml").read_text()
-                claim = workflow.index("session_action.py claim")
+                claim = workflow.index("github_action.py claim")
                 launch = workflow.index("session_cli_prepare.py start")
                 wait = workflow.index("session_cli_prepare.py wait")
                 ready = workflow.index("session_action.py ready")

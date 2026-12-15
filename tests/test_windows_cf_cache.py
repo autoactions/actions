@@ -54,7 +54,7 @@ class WindowsCfCache(unittest.TestCase):
 
     def test_workflow_cache_scope_and_order(self):
         workflow = (ROOT / ".github/workflows/windows.yml").read_text()
-        claim = workflow.index("session_action.py claim")
+        claim = workflow.index("github_action.py claim")
         restore = workflow.index("actions/cache/restore")
         launch = workflow.index("session_cli_prepare.py start")
         wait = workflow.index("session_cli_prepare.py wait")

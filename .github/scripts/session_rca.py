@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 import zipfile
 
-from session_action import discover_audience
+from github_action import discover_audience
 
 REPOSITORY = "lirtual/mcp-workers"
 # Advance only with a reviewed Candidate source change and matching Workflow approval.

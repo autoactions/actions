@@ -12,6 +12,8 @@ import tempfile
 import time
 from datetime import datetime, timezone
 
+from github_action import reviewed_runner
+
 def idle_timeout_ms():
     """Validate the Ubuntu Session idle threshold (1-300 minutes)."""
     raw = os.getenv("SESSION_IDLE_MINUTES", "30")
@@ -21,15 +23,6 @@ def idle_timeout_ms():
     if not 1 <= minutes <= 300:
         raise ValueError("invalid session idle minutes")
     return minutes * 60 * 1000
-
-
-def reviewed_runner(workflow="ubuntu"):
-    return (os.getenv("GITHUB_ACTIONS") == "true"
-            and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"
-            and os.getenv("GITHUB_WORKFLOW") == workflow
-            and os.getenv("ATTEMPT_ID")
-            and os.getenv("GITHUB_RUN_ID", "").isdecimal()
-            and os.getenv("GITHUB_RUN_ATTEMPT", "").isdecimal())
 
 
 def fixed_ubuntu_runner():

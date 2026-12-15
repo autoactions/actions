@@ -65,7 +65,7 @@ jobs:
           WORKFLOW_ACTION_CLAIM_URL: ${{ vars.WORKFLOW_ACTION_CLAIM_URL }}
         run: |
           set -euo pipefail
-          python3 .github/scripts/session_action.py claim
+          python3 .github/scripts/github_action.py claim
 
       - name: Start shared OpenList Runtime for the bounded Task
         shell: bash
@@ -95,7 +95,7 @@ jobs:
           CAPABILITY_ID: ${{ inputs.capability_id }}
           WORKFLOW_ACTION_CLAIM_URL: ${{ vars.WORKFLOW_ACTION_CLAIM_URL }}
           TASK_RESULT_FILE: ${{ runner.temp }}/cloud-transfer-result.json
-        run: python3 .github/scripts/session_action.py result
+        run: python3 .github/scripts/github_action.py result
 
       - name: Remove this Runner's OpenList service and private local credentials
         if: always()

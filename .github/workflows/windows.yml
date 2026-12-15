@@ -79,7 +79,7 @@ jobs:
         run: python .github/scripts/session_action.py start
       - name: Claim approved physical GitHub Run
         shell: pwsh
-        run: python .github/scripts/session_action.py claim
+        run: python .github/scripts/github_action.py claim
       - name: Determine optional Windows cf cache identity
         id: cf_cache
         continue-on-error: true

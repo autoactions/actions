@@ -23,7 +23,7 @@ class RcloneTests(unittest.TestCase):
                 continue
             consumers.add(path.stem)
             self.assertEqual(source.count("secrets.RCLONE_CONFIG"), 1)
-            self.assertLess(source.index("session_action.py claim"), source.index("secrets.RCLONE_CONFIG"))
+            self.assertLess(source.index("github_action.py claim"), source.index("secrets.RCLONE_CONFIG"))
             if path.stem in {"ubuntu", "windows", "code-server"}:
                 self.assertLess(source.index("session_cli_prepare.py wait"), source.index("secrets.RCLONE_CONFIG"))
                 self.assertIn("steps.cli_prepare.outputs.safe_to_activate", source)

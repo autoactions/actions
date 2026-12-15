@@ -7,6 +7,7 @@ import sys
 from unittest import mock
 
 PATH=Path(__file__).resolve().parents[1]/'.github/scripts/session_idle.py'
+sys.path.insert(0, str(PATH.parent))
 SPEC=importlib.util.spec_from_file_location('session_idle',PATH)
 assert SPEC and SPEC.loader
 idle=importlib.util.module_from_spec(SPEC)

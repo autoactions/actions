@@ -377,6 +377,15 @@ cf, remeasure and update the digest from trusted clean installs if still useful.
 
 Tunnel failure diagnostics use the same safe categories in production and CI.
 
+### Shared GitHub Runner protocol
+
+Task and Session workflows use `github_action.py` for signed Claim;
+Tasks that publish a structured receipt also use it for Result.
+`session_action.py` owns Session start, Ready, Tunnel and bounded hold.
+The shared module has no Session runtime dependency. The independent
+`verify-action.yml` still tests the signed protocol without a checkout.
+These changes preserve the existing Workflow MCP wire contract.
+
 ### CI validation stages (Specs #1152 and mcp-workers#1163)
 
 PRs retain static, protocol and deterministic Tunnel behavior checks. Routine CI does not allocate or connect a public Tunnel; public reachability and authentication are verified through actual Session acceptance. The existing isolated loopback integration checks remain in place. Every main push in the maintenance and actual executor repositories runs the existing real Linux services, OpenList/PostgreSQL, download network isolation and Windows smoke checks. A maintenance-repository receipt cannot substitute for successful CI of the exact main SHA in the actual executor. Add targeted pre-merge verification when platform-specific risk warrants it. No CI run grants production dispatch or repository synchronization authority.
