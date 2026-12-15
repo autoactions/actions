@@ -26,7 +26,8 @@ on:
 env:
   WORKFLOW_ACTION_PUBLIC: "true"
   WORKFLOW_ACTION_TYPE: task
-  WORKFLOW_ACTION_OUTPUT_KIND: none
+  WORKFLOW_ACTION_OUTPUT_KIND: structured
+  WORKFLOW_ACTION_OUTPUT_SCHEMA: '{"type":"object","additionalProperties":false,"required":["status","stage","outcome","summary","reason","resume_condition","artifact_count","uploaded_count","skipped_count","not_attempted_count","verified_files","verified_files_truncated","failed_file","unknown_file"],"properties":{"status":{"type":"string","enum":["succeeded","failed","unknown"]},"stage":{"type":"string","enum":["validate","prepare","produce","upload","complete"]},"outcome":{"type":"string","enum":["uploaded","partial","unknown","failed"]},"summary":{"type":"string","maxLength":120},"reason":{"type":"string","maxLength":80},"resume_condition":{"type":"string","maxLength":80},"artifact_count":{"type":"integer","minimum":0},"uploaded_count":{"type":"integer","minimum":0},"skipped_count":{"type":"integer","minimum":0},"not_attempted_count":{"type":"integer","minimum":0},"verified_files":{"type":"array","items":{"type":"string","maxLength":48},"maxItems":4},"verified_files_truncated":{"type":"boolean"},"failed_file":{"type":"string","maxLength":48},"unknown_file":{"type":"string","maxLength":48}}}'
 
 permissions:
   contents: read
@@ -56,7 +57,10 @@ jobs:
           python3 .github/scripts/github_action.py claim
 
       - name: Validate public-source artifact request
+        id: validate
         shell: bash
+        env:
+          TASK_RESULT_FILE: ${{ runner.temp }}/artifact-task-result.json
         run: |
           set -euo pipefail
           python3 .github/scripts/artifact_task.py validate feishu-export
@@ -65,8 +69,26 @@ jobs:
         shell: bash
         env:
           ATTEMPT_ID: ${{ inputs.attempt_id }}
+          TASK_RESULT_FILE: ${{ runner.temp }}/artifact-task-result.json
           DOWNLOAD_REMOTE_PATH: ${{ vars.DOWNLOAD_REMOTE_PATH }}
           RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}
         run: |
           set -euo pipefail
           bash .github/scripts/artifact-task-runner.sh feishu-export
+
+      - name: Submit signed Artifact Task report
+        if: always() && steps.validate.outcome != 'skipped'
+        continue-on-error: true
+        shell: bash
+        env:
+          ATTEMPT_ID: ${{ inputs.attempt_id }}
+          DISPATCH_ID: ${{ inputs.dispatch_id }}
+          CAPABILITY_ID: ${{ inputs.capability_id }}
+          WORKFLOW_ACTION_CLAIM_URL: ${{ vars.WORKFLOW_ACTION_CLAIM_URL }}
+          TASK_RESULT_FILE: ${{ runner.temp }}/artifact-task-result.json
+        run: |
+          set +e
+          python3 .github/scripts/github_action.py result
+          result=$?
+          rm -f -- "$TASK_RESULT_FILE" "$TASK_RESULT_FILE.tmp"
+          exit "$result"
