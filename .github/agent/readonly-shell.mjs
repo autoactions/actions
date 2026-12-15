@@ -55,7 +55,7 @@ export function parseReadOnlyCommand(command, workspace) {
   return {
     file: "/usr/bin/git",
     args: [
-      "--no-pager", "-c", "core.pager=cat", "-c", "core.fsmonitor=false",
+      "--no-pager", "-c", `safe.directory=${workspace}`, "-c", "core.pager=cat", "-c", "core.fsmonitor=false",
       "-c", "diff.external=", "-c", "diff.trustExitCode=false",
       subcommand, ...(subcommand === "diff" || subcommand === "show" ? ["--no-textconv"] : []),
       ...rest

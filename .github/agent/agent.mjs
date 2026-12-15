@@ -91,6 +91,26 @@ export function parseBootstrapCredential(input, masterKey, generation) {
   }
 }
 
+// Observe SDK refresh without exposing credential values or mistaking a cache
+// hit or a bootstrap replacement for a successful provider refresh.
+export async function getObservedSubscriptionAuth(runtime, model, store, log = console.log) {
+  const before = await store.read(PROVIDER);
+  const auth = await runtime.getAuth(model);
+  if (!auth || typeof auth.auth?.apiKey !== "string" || !auth.auth.apiKey ||
+      !runtime.isUsingSubscription(PROVIDER)) {
+    throw new Error("subscription_auth_unavailable");
+  }
+  await runtime.settleCredentialWrites();
+  const after = await store.read(PROVIDER);
+  const refreshed = Boolean(before && after &&
+    before.accountId === after.accountId &&
+    after.expires > before.expires &&
+    after.access !== before.access);
+  log("Codex OAuth refresh: " + (refreshed ? "confirmed" : "not_observed") +
+    "; refresh_token_rotated=" + Boolean(refreshed && after.refresh !== before.refresh));
+  return auth;
+}
+
 // An explicit refresh rejection can use a newly rotated bootstrap Secret once.
 // Network failures never cause fallback, and an unchanged rejected token is not replayed.
 export async function getSubscriptionAuthWithRecovery(getAuth, store, bootstrapBytes, key, generation) {
@@ -327,14 +347,7 @@ async function main() {
       );
     }
 
-    const getSubscriptionAuth = async () => {
-      const auth = await runtime.getAuth(model);
-      if (!auth || typeof auth.auth?.apiKey !== "string" || !auth.auth.apiKey ||
-          !runtime.isUsingSubscription(PROVIDER)) {
-        throw new Error("subscription_auth_unavailable");
-      }
-      return auth;
-    };
+    const getSubscriptionAuth = () => getObservedSubscriptionAuth(runtime, model, store);
 
     let auth;
     try {

@@ -15,6 +15,7 @@ import {
   SettingsManager
 } from "../.github/agent/node_modules/@earendil-works/pi-coding-agent/dist/index.js";
 import {
+  getObservedSubscriptionAuth,
   getSubscriptionAuthWithRecovery,
   isRejectedOAuthCredential,
   isRejectedModelAuthError,
@@ -67,8 +68,10 @@ test("Pi loads subscription OAuth from the in-memory store and creates a high-re
     assert.equal(model.id, "gpt-6-luna");
     assert.equal(runtime.getModel(provider, "invalid-unlisted-model"), undefined);
     assert.equal(runtime.isUsingSubscription(provider), true);
-    const auth = await runtime.getAuth(model);
+    const observations = [];
+    const auth = await getObservedSubscriptionAuth(runtime, model, store, line => observations.push(line));
     assert.equal(auth.auth.apiKey, "A");
+    assert.deepEqual(observations, ["Codex OAuth refresh: not_observed; refresh_token_rotated=false"]);
 
     const resourceLoader = {
       getExtensions: () => ({ extensions: [], errors: [], runtime: createExtensionRuntime() }),
@@ -202,8 +205,10 @@ test("persists the rotated refresh token through Pi ModelRuntime before encrypti
     await runtime.refresh({ allowNetwork: false });
     const model = runtime.getModel(provider, "gpt-6-luna");
     assert.ok(model);
-    const auth = await runtime.getAuth(model);
+    const observations = [];
+    const auth = await getObservedSubscriptionAuth(runtime, model, store, line => observations.push(line));
     assert.equal(auth.auth.apiKey, refreshedAccess);
+    assert.deepEqual(observations, ["Codex OAuth refresh: confirmed; refresh_token_rotated=true"]);
     await runtime.settleCredentialWrites();
     const saved = await store.read(provider);
     assert.equal(refreshCalls, 1);

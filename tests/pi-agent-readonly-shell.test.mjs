@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -67,6 +67,59 @@ test("Pi Bash executes only bounded read-only commands under the fixed workspace
     assert.equal(parseReadOnlyCommand("cat README.md", repo).file, "/usr/bin/cat");
     assert.equal(parseReadOnlyCommand("git status --short", repo).file, "/usr/bin/git");
     assert.throws(() => parseReadOnlyCommand("cat escape", repo), /read_only_shell_command_denied/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Git inspection works as an unprivileged user distinct from the repository owner", (t) => {
+  if (process.platform !== "linux") return t.skip("GitHub Agent runs on Linux");
+  const sudo = spawnSync("sudo", ["-n", "-u", "nobody", "true"]);
+  if (sudo.status !== 0) {
+    if (process.env.GITHUB_ACTIONS === "true") assert.fail("CI requires an isolated test user");
+    return t.skip("requires passwordless sudo to nobody");
+  }
+  const root = mkdtempSync(path.join(os.tmpdir(), "pi-git-owner-test-"));
+  const repo = path.join(root, "repo");
+  const module = path.join(root, "readonly-shell.mjs");
+  try {
+    chmodSync(root, 0o755);
+    mkdirSync(repo, { mode: 0o755 });
+    copyFileSync(new URL("../.github/agent/readonly-shell.mjs", import.meta.url), module);
+    chmodSync(module, 0o644);
+    const git = (...args) => {
+      const r = spawnSync("/usr/bin/git", ["-C", repo, ...args], { encoding: "utf8" });
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout.trim();
+    };
+    git("init", "--quiet");
+    writeFileSync(path.join(repo, "README.md"), "repository content\n", { mode: 0o644 });
+    git("add", "README.md");
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture");
+    const head = git("rev-parse", "HEAD");
+    const probe = spawnSync("sudo", ["-n", "-u", "nobody", "--", process.execPath, "--input-type=module", "-e", `
+      import assert from "node:assert/strict";
+      import { statSync } from "node:fs";
+      import { pathToFileURL } from "node:url";
+      const [root, repo, head, module] = process.argv.slice(1);
+      const { createReadOnlyShellOperations } = await import(pathToFileURL(module));
+      assert.notEqual(process.getuid(), statSync(repo).uid);
+      const ops = createReadOnlyShellOperations(repo);
+      const run = async command => {
+        let output = "";
+        const result = await ops.exec(command, root, { onData: data => output += data.toString(), timeout: 10 });
+        return { ...result, output };
+      };
+      for (const command of ["git status --short", "git log -1", "git diff --stat", "git show --stat HEAD", "git rev-parse HEAD"]) {
+        const result = await run(command);
+        assert.equal(result.exitCode, 0, command + ": " + result.output);
+        if (command === "git rev-parse HEAD") assert.equal(result.output.trim(), head);
+      }
+      for (const command of ["git -c safe.directory=* status", "git status --work-tree=/tmp", "cat /etc/passwd"]) {
+        assert.equal((await run(command)).exitCode, 126, command);
+      }
+    `, root, repo, head, module], { encoding: "utf8", timeout: 30000 });
+    assert.equal(probe.status, 0, probe.stderr || probe.stdout || String(probe.error));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
