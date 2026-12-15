@@ -131,6 +131,8 @@ jobs:
           PI_AGENT_CACHE_KEY: ${{ secrets.SESSION_CACHE_KEY || secrets.SESSION_BROWSER_CACHE_KEY }}
           PI_AGENT_BOOTSTRAP_AUTH: ${{ secrets.PI_AUTH_JSON }}
           PI_AGENT_TASK: ${{ inputs.task }}
+          PI_MODEL: ${{ vars.PI_MODEL }}
+          PI_THINKING: ${{ vars.PI_THINKING }}
           PI_AGENT_AUTH_CACHE_FILE: /tmp/pi-agent-auth/auth.enc
           PI_AGENT_OUTPUT_DIR: /tmp/pi-agent-output
           PI_AGENT_HOME: /tmp/pi-agent-home
@@ -142,6 +144,8 @@ jobs:
             PATH="$PATH" \
             HOME=/tmp/pi-agent-home \
             PI_AGENT_TASK="$PI_AGENT_TASK" \
+            PI_MODEL="$PI_MODEL" \
+            PI_THINKING="$PI_THINKING" \
             PI_AGENT_AUTH_CACHE_FILE="$PI_AGENT_AUTH_CACHE_FILE" \
             PI_AGENT_OUTPUT_DIR="$PI_AGENT_OUTPUT_DIR" \
             PI_AGENT_HOME="$PI_AGENT_HOME" \

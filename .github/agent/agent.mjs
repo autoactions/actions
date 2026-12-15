@@ -7,7 +7,6 @@ import { createWorkspaceTools } from "./workspace-tools.mjs";
 import { createReadOnlyShellOperations } from "./readonly-shell.mjs";
 
 const PROVIDER = "openai-codex";
-const MODEL_ID = "gpt-6.3-astra";
 const GENERATION = /^[0-9]{1,20}-[0-9]{1,10}$/;
 
 class TaskFailure extends Error {
@@ -15,6 +14,19 @@ class TaskFailure extends Error {
     super(code);
     Object.assign(this, { code, stage, summary, status, resume });
   }
+}
+
+export function parseModelConfiguration(env) {
+  const model = String(env.PI_MODEL ?? "").trim();
+  const thinking = String(env.PI_THINKING ?? "").trim();
+  if (!/^[a-z0-9][a-z0-9.-]{0,79}$/.test(model) ||
+      !["off", "minimal", "low", "medium", "high", "xhigh"].includes(thinking)) {
+    throw new TaskFailure(
+      "agent_model_configuration_invalid", "validate",
+      "请在执行仓库变量中配置有效的 PI_MODEL 和 PI_THINKING，Agent 未启动。"
+    );
+  }
+  return { model, thinking };
 }
 
 export function isRejectedOAuthCredential(error) {
@@ -47,7 +59,7 @@ export function modelFailureResult(errorMessage) {
   }
   if (/\b403\b[^\n]{0,160}\bmodel\b[^\n]{0,80}\b(?:denied|unavailable|forbidden)\b|\bmodel access denied\b/i.test(message)) {
     return makeResult(
-      "failed", "analyze", "当前 Codex 账号无法访问固定模型 GPT-6.3 Astra，Agent 未完成分析。",
+      "failed", "analyze", "当前 Codex 账号无法访问配置的模型，Agent 未完成分析。",
       "codex_model_unavailable", "确认订阅对该模型的访问权限后重试"
     );
   }
@@ -237,6 +249,7 @@ async function main() {
 
   try {
     config = capture();
+    const modelConfig = parseModelConfiguration(process.env);
     const uid = process.getuid();
     const gid = process.getgid();
     const cacheDirInfo = lstatSync(config.cacheDir);
@@ -306,11 +319,11 @@ async function main() {
       credentials: store, modelsPath: null, refreshOnCreate: false
     });
     await runtime.refresh({ allowNetwork: false });
-    const model = runtime.getModel(PROVIDER, MODEL_ID);
+    const model = runtime.getModel(PROVIDER, modelConfig.model);
     if (!model) {
       throw new TaskFailure(
         "model_unavailable", "validate",
-        "当前固定版本的 Pi 模型目录中没有 GPT-6.3 Astra，未切换到其他模型。"
+        "当前 Pi 模型目录中没有 PI_MODEL 指定的模型，未自动切换。"
       );
     }
 
@@ -386,7 +399,7 @@ async function main() {
       cwd: config.workspace,
       agentDir: path.join(config.home, ".pi", "agent"),
       model,
-      thinkingLevel: "high",
+      thinkingLevel: modelConfig.thinking,
       modelRuntime: runtime,
       resourceLoader,
       sessionManager: pi.SessionManager.inMemory(config.workspace),
@@ -398,14 +411,14 @@ async function main() {
       })]
     });
     session = created.session;
-    if (session.thinkingLevel !== "high") {
+    if (session.thinkingLevel !== modelConfig.thinking) {
       throw new TaskFailure(
         "thinking_level_unavailable", "validate",
-        "Pi 未能按要求启用 high 推理强度，未静默降低推理级别。"
+        "Pi 未能按 PI_THINKING 配置启用推理强度，未静默降低级别。"
       );
     }
 
-    console.log("Pi Agent started with openai-codex / gpt-6.3-astra / high.");
+    console.log(`Pi Agent started with openai-codex / ${modelConfig.model} / ${modelConfig.thinking}.`);
     const prompt = [
       "请完成以下只读分析任务：",
       config.task,

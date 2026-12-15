@@ -21,8 +21,13 @@ The public Workflow Action github.agent runs a read-only Pi Coding Agent task
 on a disposable GitHub-hosted Ubuntu Runner. Invoke it through the existing
 reviewed action.run path with a task description. It uses the pinned
 @earendil-works/pi-coding-agent package, the openai-codex ChatGPT
-subscription provider, GPT-6.3 Astra and high reasoning. Model selection and
-billing path are fixed; there is no API-key fallback.
+subscription provider and the model/reasoning level selected by the execution
+repository variables `PI_MODEL` and `PI_THINKING`. To use GPT-6 Luna
+with high reasoning, configure `PI_MODEL=gpt-6-luna` and `PI_THINKING=high`
+on the actual executor repository `autoactions/actions`. Both are required: if the
+model is unavailable or the requested thinking level is not applied, the Task
+fails explicitly without switching models or lowering reasoning. The provider
+and billing path stay fixed; there is no API-key fallback.
 
 The initial Codex OAuth credential is supplied once through the
 repository Secret `PI_AUTH_JSON`. Use only the `openai-codex` object from

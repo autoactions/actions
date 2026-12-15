@@ -20,11 +20,27 @@ import {
   isRejectedModelAuthError,
   modelFailureResult,
   MemoryCredentials,
-  parseBootstrapCredential
+  parseBootstrapCredential,
+  parseModelConfiguration
 } from "../.github/agent/agent.mjs";
 import { openAuthCache, sealAuthCache } from "../.github/agent/auth-cache.mjs";
 import { createWorkspaceTools } from "../.github/agent/workspace-tools.mjs";
 import { createReadOnlyShellOperations } from "../.github/agent/readonly-shell.mjs";
+
+test("requires explicit GitHub repository model and thinking configuration", () => {
+  assert.deepEqual(
+    parseModelConfiguration({ PI_MODEL: "gpt-6-luna", PI_THINKING: "high" }),
+    { model: "gpt-6-luna", thinking: "high" }
+  );
+  for (const value of [
+    {}, { PI_MODEL: "gpt-6-luna" }, { PI_THINKING: "high" },
+    { PI_MODEL: "gpt-6-luna", PI_THINKING: "extreme" },
+    { PI_MODEL: "invalid/model", PI_THINKING: "high" }
+  ]) {
+    assert.throws(() => parseModelConfiguration(value), (error) =>
+      error.code === "agent_model_configuration_invalid" && error.stage === "validate");
+  }
+});
 
 test("Pi loads subscription OAuth from the in-memory store and creates a high-reasoning read-only session", async () => {
   const provider = "openai-codex";
@@ -46,8 +62,10 @@ test("Pi loads subscription OAuth from the in-memory store and creates a high-re
   let session;
   try {
     await runtime.refresh({ allowNetwork: false });
-    const model = runtime.getModel(provider, "gpt-6.3-astra");
+    const model = runtime.getModel(provider, "gpt-6-luna");
     assert.ok(model);
+    assert.equal(model.id, "gpt-6-luna");
+    assert.equal(runtime.getModel(provider, "invalid-unlisted-model"), undefined);
     assert.equal(runtime.isUsingSubscription(provider), true);
     const auth = await runtime.getAuth(model);
     assert.equal(auth.auth.apiKey, "A");
@@ -182,7 +200,7 @@ test("persists the rotated refresh token through Pi ModelRuntime before encrypti
       refreshOnCreate: false
     });
     await runtime.refresh({ allowNetwork: false });
-    const model = runtime.getModel(provider, "gpt-6.3-astra");
+    const model = runtime.getModel(provider, "gpt-6-luna");
     assert.ok(model);
     const auth = await runtime.getAuth(model);
     assert.equal(auth.auth.apiKey, refreshedAccess);
@@ -371,7 +389,7 @@ test("Pi ModelRuntime recovers from a real invalid_grant refresh path with a rot
       credentials: store, modelsPath: null, refreshOnCreate: false
     });
     await runtime.refresh({ allowNetwork: false });
-    const model = runtime.getModel("openai-codex", "gpt-6.3-astra");
+    const model = runtime.getModel("openai-codex", "gpt-6-luna");
     const result = await getSubscriptionAuthWithRecovery(
       () => runtime.getAuth(model), store, bootstrap, key, "123456789-6"
     );
