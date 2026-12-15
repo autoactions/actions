@@ -394,6 +394,9 @@ Tunnel failure diagnostics use the same safe categories in production and CI.
 
 Task and Session workflows use `github_action.py` for signed Claim;
 Tasks that publish a structured receipt also use it for Result.
+Result submission retries only transient transport/5xx failures with the exact
+same signed receipt. The Worker acknowledges identical Attempt replays and
+rejects conflicts; exhausted retries remain unconfirmed and never replay the Task.
 `session_action.py` owns Session start, Ready, Tunnel and bounded hold.
 The shared module has no Session runtime dependency. The independent
 `verify-action.yml` still tests the signed protocol without a checkout.

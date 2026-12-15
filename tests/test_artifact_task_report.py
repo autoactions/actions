@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import urllib.error
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,6 +17,22 @@ import github_action as action
 from artifact_upload import UploadError
 
 
+class _ResultReply:
+    status = 200
+
+    def __init__(self, result):
+        self.body = io.BytesIO(json.dumps({"result": result}).encode("utf-8"))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def read(self, size=-1):
+        return self.body.read(size)
+
+
 class ArtifactTaskReportTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -24,6 +41,18 @@ class ArtifactTaskReportTests(unittest.TestCase):
 
     def read(self):
         return json.loads(self.path.read_text(encoding="utf-8"))
+
+    def _prepare_signed_result(self):
+        report.initialize(self.path)
+        report.produced(self.path, ["video.mp4"])
+        report.begin_upload(self.path, "video.mp4", 0)
+        report.record_upload(self.path, "video.mp4", "verified", 0)
+        report.complete(self.path)
+        return {
+            "RUNNER_TEMP": self.temp.name,
+            "TASK_RESULT_FILE": str(self.path),
+        }
+
 
     def _run_upload(self, error):
         root = Path(self.temp.name) / ("output-" + str(error))
@@ -296,6 +325,95 @@ class ArtifactTaskReportTests(unittest.TestCase):
         self.assertNotIn("source_url", payload["result"])
         self.assertNotIn("destination", payload["result"])
         self.assertNotIn("RCLONE_CONFIG", payload["result"])
+
+    def test_signed_result_retries_transient_http_failure_with_same_receipt(self):
+        settings = self._prepare_signed_result()
+        failure = urllib.error.HTTPError(
+            "https://example.test/github/action/result", 503,
+            "Service unavailable", {}, io.BytesIO(b""),
+        )
+        with patch.dict(os.environ, settings, clear=False), \
+                patch.object(action, "configuration", return_value=(
+                    "11111111-1111-4111-8111-111111111111",
+                    "workflow-github-action",
+                    "https://example.test/github/action/claim")), \
+                patch.object(action, "github_token", return_value="signed-jwt") as token, \
+                patch.object(action.OPENER, "open",
+                             side_effect=[failure, _ResultReply("recorded")]) as opening, \
+                patch.object(action.time, "sleep") as sleep:
+            action.submit_result()
+
+        requests = [call.args[0] for call in opening.call_args_list]
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(requests[0].data, requests[1].data)
+        self.assertEqual(requests[0].headers, requests[1].headers)
+        self.assertEqual(requests[0].full_url, requests[1].full_url)
+        token.assert_called_once_with("workflow-github-action")
+        self.assertEqual([call.args for call in sleep.call_args_list], [(1,)])
+
+    def test_signed_result_recovers_lost_ack_with_idempotent_replay(self):
+        settings = self._prepare_signed_result()
+        with patch.dict(os.environ, settings, clear=False), \
+                patch.object(action, "configuration", return_value=(
+                    "11111111-1111-4111-8111-111111111111",
+                    "workflow-github-action",
+                    "https://example.test/github/action/claim")), \
+                patch.object(action, "github_token", return_value="signed-jwt"), \
+                patch.object(action.OPENER, "open",
+                             side_effect=[OSError("response lost after commit"),
+                                          _ResultReply("already_recorded")]) as opening, \
+                patch.object(action.time, "sleep") as sleep:
+            action.submit_result()
+
+        requests = [call.args[0] for call in opening.call_args_list]
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(requests[0].data, requests[1].data)
+        self.assertEqual(requests[0].headers, requests[1].headers)
+        self.assertEqual([call.args for call in sleep.call_args_list], [(1,)])
+
+    def test_signed_result_exhausts_bounded_retries_as_unconfirmed(self):
+        settings = self._prepare_signed_result()
+        failures = [
+            urllib.error.HTTPError(
+                "https://example.test/github/action/result", 503,
+                "Service unavailable", {}, io.BytesIO(b""),
+            )
+            for _ in range(4)
+        ]
+        with patch.dict(os.environ, settings, clear=False), \
+                patch.object(action, "configuration", return_value=(
+                    "11111111-1111-4111-8111-111111111111",
+                    "workflow-github-action",
+                    "https://example.test/github/action/claim")), \
+                patch.object(action, "github_token", return_value="signed-jwt"), \
+                patch.object(action.OPENER, "open", side_effect=failures) as opening, \
+                patch.object(action.time, "sleep") as sleep:
+            with self.assertRaisesRegex(action.SafeProtocolError, "result_unconfirmed"):
+                action.submit_result()
+
+        self.assertEqual(opening.call_count, 4)
+        self.assertEqual([call.args for call in sleep.call_args_list],
+                         [(1,), (2,), (4,)])
+
+    def test_signed_result_does_not_retry_permanent_denial(self):
+        settings = self._prepare_signed_result()
+        failure = urllib.error.HTTPError(
+            "https://example.test/github/action/result", 403,
+            "Forbidden", {}, io.BytesIO(b""),
+        )
+        with patch.dict(os.environ, settings, clear=False), \
+                patch.object(action, "configuration", return_value=(
+                    "11111111-1111-4111-8111-111111111111",
+                    "workflow-github-action",
+                    "https://example.test/github/action/claim")), \
+                patch.object(action, "github_token", return_value="signed-jwt"), \
+                patch.object(action.OPENER, "open", side_effect=failure) as opening, \
+                patch.object(action.time, "sleep") as sleep:
+            with self.assertRaisesRegex(action.SafeProtocolError, "result_http_403"):
+                action.submit_result()
+
+        self.assertEqual(opening.call_count, 1)
+        sleep.assert_not_called()
 
     def test_report_bounds_verified_file_names_and_signed_payload_size(self):
         names = [

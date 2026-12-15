@@ -201,7 +201,7 @@ class SessionProtocolTests(unittest.TestCase):
                  mock.patch.object(action.OPENER, "open", return_value=response):
                 action.submit_result()
 
-    def test_signed_result_does_not_replay_ambiguous_post(self):
+    def test_signed_result_retries_ambiguous_post_with_exact_same_receipt(self):
         with tempfile.TemporaryDirectory() as temp:
             result_path = Path(temp) / "receipt.json"
             result_path.write_text('{"status":"unknown"}', encoding="utf-8")
@@ -215,10 +215,16 @@ class SessionProtocolTests(unittest.TestCase):
             }
             with mock.patch.dict(os.environ, env, clear=True), \
                  mock.patch.object(action, "github_token", return_value="signed-jwt"), \
-                 mock.patch.object(action.OPENER, "open", side_effect=OSError("transport")) as opening:
-                with self.assertRaises(action.SafeProtocolError):
+                 mock.patch.object(action.OPENER, "open", side_effect=OSError("transport")) as opening, \
+                 mock.patch.object(action.time, "sleep") as sleep:
+                with self.assertRaisesRegex(action.SafeProtocolError, "result_unconfirmed"):
                     action.submit_result()
-            self.assertEqual(opening.call_count, 1)
+            requests = [call.args[0] for call in opening.call_args_list]
+            self.assertEqual(len(requests), 4)
+            self.assertTrue(all(request.data == requests[0].data for request in requests))
+            self.assertTrue(all(request.headers == requests[0].headers for request in requests))
+            self.assertEqual([call.args for call in sleep.call_args_list],
+                             [(1,), (2,), (4,)])
 
     def test_signed_result_rejects_world_readable_or_oversized_receipt(self):
         with tempfile.TemporaryDirectory() as temp:

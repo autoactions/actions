@@ -163,7 +163,7 @@ def assert_status(stage, ready_payload=None):
 
 
 def submit_result():
-    """Submit one bounded, signed Task receipt without replaying an uncertain POST."""
+    """Submit one bounded, signed Task receipt with idempotent transport recovery."""
     attempt, audience, claim = configuration()
     path = pathlib.Path(os.environ.get("TASK_RESULT_FILE", ""))
     temp = pathlib.Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
@@ -187,25 +187,38 @@ def submit_result():
     if len(payload) > 4096:
         raise SafeProtocolError("result_too_large")
     jwt = github_token(audience)
-    request = urllib.request.Request(
-        claim[:-len("/claim")] + "/result", data=payload, method="POST",
-        headers={"Authorization": "Bearer " + jwt,
-                 "Content-Type": "application/json"},
-    )
-    try:
-        with OPENER.open(request, timeout=20) as response:
-            accepted = json.load(response)
-            if response.status != 200 or type(accepted) is not dict or accepted.get("result") not in (
-                    "recorded", "already_recorded"):
-                raise ValueError("result refused")
-    except urllib.error.HTTPError as failure:
-        code = failure.code
-        failure.close()
-        raise SafeProtocolError("result_http_" + str(code)) from None
-    except Exception:
-        # A lost response may follow a committed receipt; never replay it.
-        raise SafeProtocolError("result_unconfirmed") from None
-    print("Signed bounded Task result submitted")
+    url = claim[:-len("/claim")] + "/result"
+    # The Worker stores one immutable receipt per Attempt. It acknowledges an
+    # identical replay as already_recorded and rejects a conflicting payload.
+    # Reuse the exact signed identity and bytes after an ambiguous POST; never
+    # repeat the external Task itself.
+    for retry in range(4):
+        request = urllib.request.Request(
+            url, data=payload, method="POST",
+            headers={"Authorization": "Bearer " + jwt,
+                     "Content-Type": "application/json"},
+        )
+        try:
+            with OPENER.open(request, timeout=20) as response:
+                accepted = json.load(response)
+                if response.status != 200 or type(accepted) is not dict or accepted.get("result") not in (
+                        "recorded", "already_recorded"):
+                    raise SafeProtocolError("result_refused")
+            print("Signed bounded Task result submitted")
+            return
+        except urllib.error.HTTPError as failure:
+            code = failure.code
+            failure.close()
+            if not 500 <= code < 600:
+                raise SafeProtocolError("result_http_" + str(code)) from None
+        except (OSError, http.client.HTTPException, urllib.error.URLError,
+                json.JSONDecodeError, UnicodeDecodeError):
+            # The Worker may have committed the receipt before the response was
+            # lost. A byte-identical replay is safe under its unique Attempt key.
+            pass
+        if retry < 3:
+            time.sleep(1 << retry)
+    raise SafeProtocolError("result_unconfirmed")
 
 
 def main():
