@@ -15,6 +15,57 @@ Provider/Consumer release. Renaming the source repository does not itself deploy
 
 Runtime behavior is defined by the workflows and tests. Production execution and authorization are managed separately.
 
+### GitHub Agent Task (Spec #1392)
+
+The public Workflow Action github.agent runs a read-only Pi Coding Agent task
+on a disposable GitHub-hosted Ubuntu Runner. Invoke it through the existing
+reviewed action.run path with a task description. It uses the pinned
+@earendil-works/pi-coding-agent package, the openai-codex ChatGPT
+subscription provider, GPT-6.3 Astra and high reasoning. Model selection and
+billing path are fixed; there is no API-key fallback.
+
+The initial Codex OAuth credential is supplied once through the
+repository Secret `PI_AUTH_JSON`. Use only the `openai-codex` object from
+Pi's local `~/.pi/agent/auth.json` (for example,
+`jq -c '."openai-codex"' ~/.pi/agent/auth.json`) and submit it through Secure
+Input; never paste it into chat, a commit or a workflow log. The workflow uses
+this bootstrap secret on first login, or after an explicit rejection of an old
+cached refresh token when the Secret contains a different token. It
+does not print a device code to the public Actions log.
+
+Later runs restore the latest encrypted OAuth state, including rotated refresh
+tokens. The Agent runs under a separate unprivileged account and the checked-out
+workspace is read-only. Credentials stay in memory while the Agent runs; only
+workspace-bound `read`, `grep` and `ls` tools plus a constrained Bash
+interface are enabled. The Bash interface executes only single `cat` reads
+of resolved workspace paths and selected `git status/diff/log/show/rev-parse`
+queries directly, without invoking a shell interpreter. Environment
+assignments, redirects, pipelines, unlisted executables and external network
+tools are rejected. The Agent's model
+context and Shell subprocesses receive no GitHub token, OIDC token, bootstrap
+credential or cache key. The isolated runtime receives the cache key and
+bootstrap credential through a one-time stdin pipe, then clears the input
+buffers and keeps only the in-memory credential needed for the request.
+
+The Agent has no repository write permission, Skills or MCP connectors.
+OAuth state is encrypted with AES-256-GCM and HKDF-SHA256 using the existing
+SESSION_CACHE_KEY (or its existing SESSION_BROWSER_CACHE_KEY migration
+fallback); if both secrets exist, they must match. Only ciphertext is stored
+in GitHub Actions Cache; no plaintext auth file or Artifact is created.
+The workflow token uses only `contents: read` and `id-token: write`; it has no
+repository or Actions write permission. Each Run that verifies the current
+OAuth credential saves a new immutable cache entry, even if the requested
+analysis itself fails. The Task is serialized to avoid concurrent
+use of a rotating refresh token. GitHub removes inactive Actions caches after
+seven days, so after a longer idle period a stale bootstrap token may need to
+be renewed once through Secure Input. If cache persistence cannot be confirmed,
+the signed Task result is reported as unknown rather than success.
+
+The Task returns a bounded structured result with succeeded, failed or unknown
+status, stage, summary and recovery condition. This does not replace or alter
+the physical GitHub Run status. It does not publish a Workflow Plan or grant
+repository write access.
+
 ### Reusable media and artifact helpers (Spec #200)
 
 The Actions repository now contains local Session helpers for media download,

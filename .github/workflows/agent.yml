@@ -1,0 +1,216 @@
+name: agent
+on:
+  workflow_dispatch:
+    inputs:
+      attempt_id:
+        description: Server-owned logical Attempt ID
+        type: string
+        required: true
+      dispatch_id:
+        description: Server-owned dispatch correlation ID
+        type: string
+        required: true
+      capability_id:
+        description: Server-owned execution capability
+        type: string
+        required: true
+      task:
+        description: Read-only repository analysis task
+        type: string
+        required: true
+
+env:
+  WORKFLOW_ACTION_PUBLIC: "true"
+  WORKFLOW_ACTION_TYPE: task
+  WORKFLOW_ACTION_INPUT_RULES: '{"task":{"minLength":1,"maxLength":4000}}'
+  WORKFLOW_ACTION_OUTPUT_KIND: structured
+  WORKFLOW_ACTION_OUTPUT_SCHEMA: '{"type":"object","additionalProperties":false,"required":["status","stage","summary","reason","resume_condition"],"properties":{"status":{"type":"string","enum":["succeeded","failed","unknown"]},"stage":{"type":"string","enum":["validate","authenticate","analyze","persist","complete"]},"summary":{"type":"string","maxLength":3000},"reason":{"type":"string","maxLength":120},"resume_condition":{"type":"string","maxLength":120}}}'
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: github-agent-codex-auth-${{ github.repository }}
+  # Preserve every queued Task; GitHub supports up to 100 pending Runs per group.
+  queue: max
+
+jobs:
+  agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout dispatched revision without retained credentials
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Claim approved physical GitHub Task
+        shell: bash
+        env:
+          ATTEMPT_ID: ${{ inputs.attempt_id }}
+          DISPATCH_ID: ${{ inputs.dispatch_id }}
+          CAPABILITY_ID: ${{ inputs.capability_id }}
+          WORKFLOW_ACTION_CLAIM_URL: ${{ vars.WORKFLOW_ACTION_CLAIM_URL }}
+        run: python3 .github/scripts/github_action.py claim
+
+      - name: Prepare isolated Agent user
+        id: sandbox
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          agent_group="$(id -gn)"
+          sudo -n useradd --system --gid "$agent_group" --groups "$agent_group" --home-dir /tmp/pi-agent-home --shell /usr/sbin/nologin pi-agent
+          sudo -n install -d -o runner -g "$agent_group" -m 0750 /tmp/pi-agent-auth
+          sudo -n install -d -o runner -g "$agent_group" -m 0770 /tmp/pi-agent-output
+          sudo -n install -d -o pi-agent -g "$agent_group" -m 0700 /tmp/pi-agent-home
+          echo "agent_uid=$(id -u pi-agent)" >> "$GITHUB_OUTPUT"
+
+      - name: Validate task and derive encrypted cache identity
+        id: prepare
+        continue-on-error: true
+        shell: bash
+        env:
+          PI_AGENT_TASK: ${{ inputs.task }}
+          PI_AGENT_CACHE_KEY: ${{ secrets.SESSION_CACHE_KEY || secrets.SESSION_BROWSER_CACHE_KEY }}
+          PI_AGENT_CACHE_KEY_LEGACY: ${{ secrets.SESSION_BROWSER_CACHE_KEY }}
+          PI_AGENT_SANDBOX_OUTCOME: ${{ steps.sandbox.outcome }}
+          PI_AGENT_UID: ${{ steps.sandbox.outputs.agent_uid }}
+          PI_AGENT_AUTH_CACHE_FILE: /tmp/pi-agent-auth/auth.enc
+          PI_AGENT_OUTPUT_DIR: /tmp/pi-agent-output
+          TASK_RESULT_FILE: ${{ runner.temp }}/pi-agent-task-result.json
+          RUNNER_TEMP: ${{ runner.temp }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: python3 .github/scripts/pi_agent_task.py prepare
+
+      - name: Restore encrypted Codex subscription credentials
+        id: auth_cache_restore
+        continue-on-error: true
+        if: steps.prepare.outputs.cache_ready == 'true' && steps.sandbox.outcome == 'success'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: /tmp/pi-agent-auth/auth.enc
+          key: ${{ steps.prepare.outputs.cache_key }}
+          restore-keys: ${{ steps.prepare.outputs.cache_prefix }}
+
+      - name: Allow the isolated Agent to read the encrypted cache
+        id: auth_cache_permissions
+        continue-on-error: true
+        if: steps.auth_cache_restore.outcome == 'success'
+        shell: bash
+        run: |
+          if test -L /tmp/pi-agent-auth/auth.enc; then exit 1; fi
+          if test -f /tmp/pi-agent-auth/auth.enc; then chmod 640 /tmp/pi-agent-auth/auth.enc; fi
+
+      - name: Set up pinned Pi SDK runtime
+        id: setup_node
+        continue-on-error: true
+        if: steps.prepare.outputs.cache_ready == 'true' && steps.sandbox.outcome == 'success' && steps.auth_cache_restore.outcome == 'success' && steps.auth_cache_permissions.outcome == 'success'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+
+      - name: Install the pinned Pi Coding Agent SDK
+        id: install_pi
+        continue-on-error: true
+        if: steps.prepare.outputs.cache_ready == 'true' && steps.sandbox.outcome == 'success' && steps.auth_cache_restore.outcome == 'success' && steps.auth_cache_permissions.outcome == 'success' && steps.setup_node.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN npm ci --prefix .github/agent --ignore-scripts --no-audit --no-fund
+
+      - name: Run Pi Agent as an unprivileged read-only user
+        id: agent
+        continue-on-error: true
+        if: steps.prepare.outputs.cache_ready == 'true' && steps.sandbox.outcome == 'success' && steps.auth_cache_restore.outcome == 'success' && steps.install_pi.outcome == 'success'
+        shell: bash
+        env:
+          PI_AGENT_CACHE_KEY: ${{ secrets.SESSION_CACHE_KEY || secrets.SESSION_BROWSER_CACHE_KEY }}
+          PI_AGENT_BOOTSTRAP_AUTH: ${{ secrets.PI_AUTH_JSON }}
+          PI_AGENT_TASK: ${{ inputs.task }}
+          PI_AGENT_AUTH_CACHE_FILE: /tmp/pi-agent-auth/auth.enc
+          PI_AGENT_OUTPUT_DIR: /tmp/pi-agent-output
+          PI_AGENT_HOME: /tmp/pi-agent-home
+          PI_AGENT_CACHE_GENERATION: ${{ format('{0}-{1}', github.run_id, github.run_attempt) }}
+        run: |
+          set -euo pipefail
+          chmod -R a-w "$GITHUB_WORKSPACE"
+          printf '%s\0%s' "$PI_AGENT_CACHE_KEY" "$PI_AGENT_BOOTSTRAP_AUTH" | env -u PI_AGENT_CACHE_KEY -u PI_AGENT_BOOTSTRAP_AUTH sudo -n -u pi-agent env \
+            PATH="$PATH" \
+            HOME=/tmp/pi-agent-home \
+            PI_AGENT_TASK="$PI_AGENT_TASK" \
+            PI_AGENT_AUTH_CACHE_FILE="$PI_AGENT_AUTH_CACHE_FILE" \
+            PI_AGENT_OUTPUT_DIR="$PI_AGENT_OUTPUT_DIR" \
+            PI_AGENT_HOME="$PI_AGENT_HOME" \
+            PI_AGENT_CACHE_GENERATION="$PI_AGENT_CACHE_GENERATION" \
+            GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
+            node .github/agent/agent.mjs
+
+      - name: Collect the Agent result and verify the refreshed encrypted cache
+        id: collect_agent
+        if: always() && steps.agent.outcome != 'skipped'
+        continue-on-error: true
+        shell: bash
+        env:
+          RUNNER_TEMP: ${{ runner.temp }}
+          TASK_RESULT_FILE: ${{ runner.temp }}/pi-agent-task-result.json
+          PI_AGENT_OUTPUT_DIR: /tmp/pi-agent-output
+          PI_AGENT_AUTH_CACHE_FILE: /tmp/pi-agent-auth/auth.enc
+          PI_AGENT_UID: ${{ steps.sandbox.outputs.agent_uid }}
+          PI_AGENT_STEP_OUTCOME: ${{ steps.agent.outcome }}
+          PI_AGENT_CACHE_KEY: ${{ secrets.SESSION_CACHE_KEY || secrets.SESSION_BROWSER_CACHE_KEY }}
+          PI_AGENT_CACHE_GENERATION: ${{ format('{0}-{1}', github.run_id, github.run_attempt) }}
+        run: |
+          sudo -n pkill -KILL -u pi-agent 2>/dev/null || true
+          python3 .github/scripts/pi_agent_task.py collect
+
+      - name: Save refreshed encrypted Codex credentials
+        id: auth_cache_save
+        if: always() && steps.collect_agent.outputs.auth_cache_ready == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: /tmp/pi-agent-auth/auth.enc
+          key: ${{ steps.prepare.outputs.cache_key }}
+
+      - name: Finalize bounded Agent result
+        id: finalize
+        if: always() && steps.prepare.outcome != 'skipped'
+        shell: bash
+        env:
+          TASK_RESULT_FILE: ${{ runner.temp }}/pi-agent-task-result.json
+          RUNNER_TEMP: ${{ runner.temp }}
+          PI_AGENT_PREPARE_OUTCOME: ${{ steps.prepare.outcome }}
+          PI_AGENT_SANDBOX_OUTCOME: ${{ steps.sandbox.outcome }}
+          AUTH_CACHE_RESTORE_OUTCOME: ${{ steps.auth_cache_restore.outcome }}
+          PI_AGENT_CACHE_PERMISSIONS_OUTCOME: ${{ steps.auth_cache_permissions.outcome }}
+          PI_AGENT_NODE_SETUP_OUTCOME: ${{ steps.setup_node.outcome }}
+          PI_AGENT_INSTALL_OUTCOME: ${{ steps.install_pi.outcome }}
+          PI_AGENT_STEP_OUTCOME: ${{ steps.agent.outcome }}
+          PI_AGENT_COLLECT_OUTCOME: ${{ steps.collect_agent.outcome }}
+          PI_AGENT_CACHE_READY: ${{ steps.collect_agent.outputs.auth_cache_ready }}
+          AUTH_CACHE_SAVE_OUTCOME: ${{ steps.auth_cache_save.outcome }}
+        run: python3 .github/scripts/pi_agent_task.py finalize
+
+      - name: Submit signed structured Task result
+        if: always() && steps.prepare.outcome != 'skipped' && steps.finalize.outcome == 'success'
+        shell: bash
+        env:
+          ATTEMPT_ID: ${{ inputs.attempt_id }}
+          DISPATCH_ID: ${{ inputs.dispatch_id }}
+          CAPABILITY_ID: ${{ inputs.capability_id }}
+          WORKFLOW_ACTION_CLAIM_URL: ${{ vars.WORKFLOW_ACTION_CLAIM_URL }}
+          TASK_RESULT_FILE: ${{ runner.temp }}/pi-agent-task-result.json
+        run: python3 .github/scripts/github_action.py result
+
+      - name: Remove temporary Agent credentials and execution user
+        if: always()
+        shell: bash
+        run: |
+          sudo -n pkill -KILL -u pi-agent 2>/dev/null || true
+          sudo -n rm -rf /tmp/pi-agent-home /tmp/pi-agent-auth /tmp/pi-agent-output 2>/dev/null || true
+          chmod -R u+w "$GITHUB_WORKSPACE" 2>/dev/null || true
+          sudo -n userdel pi-agent 2>/dev/null || true

@@ -8,6 +8,7 @@ on:
       - .github/workflows/**
       - README.md
       - .github/scripts/**
+      - .github/agent/**
       - tests/**
 
 permissions:
@@ -27,10 +28,30 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Check Pi Agent JavaScript syntax
+        run: |
+          node --check .github/agent/agent.mjs
+          node --check .github/agent/auth-cache.mjs
+          node --check .github/agent/readonly-shell.mjs
+          node --check .github/agent/workspace-tools.mjs
+          node --check .github/agent/verify-auth-cache.mjs
+      - name: Set up pinned Pi SDK runtime
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - name: Install pinned Pi Coding Agent SDK
+        run: npm ci --prefix .github/agent --ignore-scripts --no-audit --no-fund
+      - name: Test encrypted OAuth cache and Pi runtime contract
+        run: |
+          node --test tests/pi-agent-auth-cache.test.mjs
+          node --test tests/pi-agent-runtime.test.mjs
+          node --test tests/pi-agent-readonly-shell.test.mjs
+          node --test tests/pi-agent-workspace-tools.test.mjs
       - name: Begin optional Ubuntu CLI installation in a separate step
         run: python3 .github/scripts/session_cli_prepare.py start
       - name: Validate GitHub Workflow syntax and expressions
-        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 .github/workflows/*.yml
+        # actionlint v1.7.7 predates GitHub's queue: max syntax; ignore only that schema warning.
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 -ignore 'unexpected key "queue" for "concurrency" section' .github/workflows/*.yml
       - name: Test shared GitHub OIDC and bounded Session protocol
         run: |
           test -x /usr/sbin/nginx
