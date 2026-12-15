@@ -16,6 +16,7 @@ TASK = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(TASK)
 
 
+@unittest.skipUnless(os.name == "posix", "Pi Agent Task tests require Linux/POSIX UID semantics")
 class PiAgentTaskTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
