@@ -202,7 +202,8 @@ def validate_browser_version(profile):
 def session_cache(mode):
     if mode not in ("prepare", "restore", "save"):
         raise ValueError("invalid operation")
-    from session_idle import reviewed_runner, exchange, read_agent, ssh_state
+    from github_action import reviewed_runner
+    from session_idle import exchange, read_agent, ssh_state
     if not reviewed_runner() or os.getenv("SESSION_TAILSCALE_HOSTNAME") != "session-ubuntu":
         raise ValueError("browser Cache requires fixed Ubuntu Session")
     if mode == "restore" and os.getenv("CACHE_RESTORE_OUTCOME") != "success":

@@ -48,7 +48,7 @@ class ChromeStartupPreparationTests(unittest.TestCase):
 
     def test_workflow_preserves_claim_and_ready_order(self):
         workflow = (SCRIPT.parents[1] / "workflows/chrome.yml").read_text()
-        markers = ["session_action.py claim", "prepare-chrome-startup.sh launch",
+        markers = ["github_action.py claim", "prepare-chrome-startup.sh launch",
                    "prepare-chrome-startup.sh wait image", "bash .github/scripts/start-chrome.sh",
                    "prepare-chrome-startup.sh wait tunnel", "bash .github/scripts/start-tunnel.sh",
                    "session_action.py ready"]

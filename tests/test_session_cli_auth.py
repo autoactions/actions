@@ -16,7 +16,7 @@ class WorkflowContract(unittest.TestCase):
         for name in ("ubuntu", "windows"):
             with self.subTest(workflow=name):
                 workflow = (ROOT / ".github/workflows" / f"{name}.yml").read_text()
-                claim = workflow.index("session_action.py claim")
+                claim = workflow.index("github_action.py claim")
                 auth = workflow.index("secrets.GH_TOKEN")
                 cf = workflow.index("secrets.CLOUDFLARE_API_TOKEN")
                 ready = workflow.index("session_action.py ready")

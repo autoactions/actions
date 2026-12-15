@@ -14,7 +14,7 @@ import uuid
 import notion_export as export
 from notion_export import BackupError
 import session_browser_cache as cache
-from session_idle import reviewed_runner
+from github_action import reviewed_runner
 
 
 def task_root():

@@ -47,7 +47,7 @@ jobs:
           DISPATCH_ID: ${{ inputs.dispatch_id }}
           CAPABILITY_ID: ${{ inputs.capability_id }}
           WORKFLOW_ACTION_CLAIM_URL: ${{ vars.WORKFLOW_ACTION_CLAIM_URL }}
-        run: python3 .github/scripts/session_action.py claim
+        run: python3 .github/scripts/github_action.py claim
 
       - name: Initialize failed Task receipt
         env:
@@ -105,7 +105,7 @@ jobs:
           CAPABILITY_ID: ${{ inputs.capability_id }}
           WORKFLOW_ACTION_CLAIM_URL: ${{ vars.WORKFLOW_ACTION_CLAIM_URL }}
           TASK_RESULT_FILE: ${{ runner.temp }}/notion-backup-result.json
-        run: python3 .github/scripts/session_action.py result
+        run: python3 .github/scripts/github_action.py result
 
       - name: Remove this Task's temporary private data
         if: always() && steps.claim.outcome == 'success'

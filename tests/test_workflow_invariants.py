@@ -61,7 +61,7 @@ class SessionWorkflowInvariants(unittest.TestCase):
                 self.assertNotIn("vars.TS_AUDIENCE", yml)
 
                 self.assertIn("WORKFLOW_ACTION_TYPE: session", yml)
-                self.assertIn("session_action.py claim", yml)
+                self.assertIn("github_action.py claim", yml)
                 self.assertIn("session_action.py ready", yml)
                 self.assertIn("session_action.py hold", yml)
                 self.assertEqual(len(re.findall(r"(?m)^  session:$", yml)), 1)
@@ -124,7 +124,7 @@ class SessionWorkflowInvariants(unittest.TestCase):
         start = ubuntu.index("      - name: Prepare Chinese fonts for fixed Ubuntu browser")
         end = ubuntu.index("      - name: Signed Ready", start)
         step = ubuntu[start:end]
-        self.assertLess(ubuntu.index("session_action.py claim"), start)
+        self.assertLess(ubuntu.index("github_action.py claim"), start)
         self.assertLess(end, ubuntu.index("Start optional reviewed Session RCA"))
         self.assertIn("inputs.session_mode == 'fixed'", step)
         self.assertIn("continue-on-error: true", step)
@@ -164,7 +164,7 @@ class SessionWorkflowInvariants(unittest.TestCase):
         for name in WORKFLOWS:
             with self.subTest(workflow=name):
                 text = (ROOT / ".github/workflows" / (name + ".yml")).read_text()
-                claim = text.index("session_action.py claim")
+                claim = text.index("github_action.py claim")
                 join = text.index(pinned_tailnet) if name in ("ubuntu", "windows") else text.index("Start loopback-only" if name in ("chrome", "code-server") else "Start password-protected")
                 ready = text.index("session_action.py ready")
                 hold = text.index("session_action.py hold")
@@ -221,7 +221,7 @@ class SessionWorkflowInvariants(unittest.TestCase):
 
     def test_windows_hides_tailscale_onboarding_before_install(self):
         windows = (ROOT / ".github/workflows/windows.yml").read_text()
-        claim = windows.index("session_action.py claim")
+        claim = windows.index("github_action.py claim")
         policy = windows.index("Suppress Tailscale first-run onboarding")
         tailnet = windows.index("uses: tailscale/github-action@")
         rdp = windows.index("windows-rdp.ps1")
@@ -233,7 +233,7 @@ class SessionWorkflowInvariants(unittest.TestCase):
 
     def test_windows_hides_only_pre_job_terminal_before_ready(self):
         workflow = (ROOT / ".github/workflows/windows.yml").read_text()
-        claim = workflow.index("session_action.py claim")
+        claim = workflow.index("github_action.py claim")
         hide = workflow.index("Hide pre-existing Windows Terminal window")
         ready = workflow.index("session_action.py ready")
         self.assertTrue(claim < hide < ready)
@@ -614,10 +614,10 @@ class SessionWorkflowInvariants(unittest.TestCase):
 
     def test_cloud_download_claim_and_runtime_lifecycle(self):
         source = (ROOT / ".github/workflows/cloud-download.yml").read_text()
-        claim = source.index("python3 .github/scripts/session_action.py claim")
+        claim = source.index("python3 .github/scripts/github_action.py claim")
         start = source.index("bash .github/scripts/start-openlist.sh --cloud-download")
         execute = source.index("python3 .github/scripts/cloud_download.py")
-        result = source.index("python3 .github/scripts/session_action.py result")
+        result = source.index("python3 .github/scripts/github_action.py result")
         stop = source.index("bash .github/scripts/stop-openlist.sh")
         self.assertTrue(claim < start < execute < result < stop)
         self.assertNotIn("${{ secrets.", source[:claim])
@@ -636,8 +636,8 @@ class SessionWorkflowInvariants(unittest.TestCase):
 
     def test_cloud_transfer_contract_and_runtime_lifecycle(self):
         source = (ROOT / ".github/workflows/cloud-transfer.yml").read_text()
-        steps = ["session_action.py claim", "start-openlist.sh --task-runtime",
-                 "cloud_transfer.py", "session_action.py result", "stop-openlist.sh"]
+        steps = ["github_action.py claim", "start-openlist.sh --task-runtime",
+                 "cloud_transfer.py", "github_action.py result", "stop-openlist.sh"]
         positions = [source.index(step) for step in steps]
         self.assertEqual(positions, sorted(positions))
         self.assertNotIn("${{ secrets.", source[:positions[0]])

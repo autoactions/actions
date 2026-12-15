@@ -62,7 +62,7 @@ jobs:
       - name: Record Runner-local lifetime
         run: python3 .github/scripts/session_action.py start
       - name: Claim pinned GitHub physical Run
-        run: python3 .github/scripts/session_action.py claim
+        run: python3 .github/scripts/github_action.py claim
       - name: Start password-protected openlist service
         shell: bash
         env:
