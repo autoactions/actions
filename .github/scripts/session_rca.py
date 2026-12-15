@@ -405,7 +405,7 @@ def observe_windows_transport(parent_pid, executable, *, run=subprocess.run,
         delay(3)
         ps = Path(os.environ.get("SystemRoot", "C:\\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
         result = run([str(ps), "-NoProfile", "-NonInteractive", "-Command", script],
-                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
+                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=20)
         if result.returncode != 0:
             return "unknown"
         value = result.stdout.decode("utf-8", "replace").strip()

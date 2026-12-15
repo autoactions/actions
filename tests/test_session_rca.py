@@ -474,7 +474,7 @@ class SessionRcaBootstrapTests(unittest.TestCase):
             self.assertIn(r'(?:^|\s)', argv[-1])
             self.assertIn("rca-session-windows-candidate.exe", argv[-1])
             self.assertIs(opts['stderr'], rca.subprocess.DEVNULL)
-            self.assertLessEqual(opts['timeout'], 10)
+            self.assertLessEqual(opts['timeout'], 20)
         check(Result(b"alive\n"), "alive")
         check(Result(b"exited\n"), "exited")
         check(Result(b"UNTRUSTED_SECRET_CONTENT"), "unknown")
@@ -495,7 +495,8 @@ class SessionRcaBootstrapTests(unittest.TestCase):
         import subprocess as sp
         import sys
         import time
-        child = sp.Popen([sys.executable, '-c', 'import time; time.sleep(20)',
+        # Keep the synthetic child alive beyond the bounded CIM query window.
+        child = sp.Popen([sys.executable, '-c', 'import time; time.sleep(45)',
                           '--session-transport'], stdout=sp.DEVNULL,
                          stderr=sp.DEVNULL)
         try:
