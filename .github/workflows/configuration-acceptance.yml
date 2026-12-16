@@ -83,7 +83,7 @@ jobs:
               action.fetch_task_configuration()
               values = action.task_configuration_values()
               expected = {
-                  "PROBE_PATH": "github/action/config",
+                  "PROBE_PATH": "health",
                   "PROBE_SECRET": "synthetic-1396-updated",
                   "PROBE_JSON": '{"enabled":true,"count":2}',
                   "PROBE_MULTILINE": "[synthetic]\ntype = local\n中文",
