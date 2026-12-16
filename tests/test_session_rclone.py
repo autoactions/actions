@@ -30,11 +30,14 @@ class RcloneTests(unittest.TestCase):
             elif path.stem == "notion-backup":
                 self.assertLess(source.index("notion_backup.py collect"), source.index("secrets.RCLONE_CONFIG"))
                 self.assertLess(source.index("secrets.RCLONE_CONFIG"), source.index("notion_backup.py publish"))
+            elif path.stem == "file-archive":
+                self.assertLess(source.index("file_handoff.py validate"), source.index("secrets.RCLONE_CONFIG"))
+                self.assertLess(source.index("github_action.py configuration"), source.index("secrets.RCLONE_CONFIG"))
             else:
                 self.assertIn(path.stem, {"media-download", "feishu-export", "web-screenshot"})
                 self.assertLess(source.index("artifact_task.py validate"), source.index("secrets.RCLONE_CONFIG"))
         self.assertEqual(consumers, {"ubuntu", "windows", "code-server",
-                                     "media-download", "feishu-export", "web-screenshot", "notion-backup"})
+                                     "media-download", "feishu-export", "web-screenshot", "notion-backup", "file-archive"})
         code = (ROOT / ".github/workflows/code-server.yml").read_text()
         self.assertIn("start-rclone", code)
         self.assertNotIn("secrets.GH_TOKEN", code)

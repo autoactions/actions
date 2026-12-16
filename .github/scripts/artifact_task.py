@@ -30,14 +30,18 @@ def flag(value):
     raise TaskError("INPUT_INVALID")
 
 
-def validate(kind, inputs):
+def validate(kind, inputs, handoff=False):
     if kind not in TASKS or not isinstance(inputs, dict):
         raise TaskError("INPUT_INVALID")
     source = _source(inputs.get("source_url"))
     if not source.startswith("https://"):
         raise TaskError("SOURCE_INVALID")
-    dest = _destination(inputs.get("destination_dir"))
-    result = {"source_url": source, "destination_dir": dest}
+    result = {"source_url": source}
+    if handoff:
+        if kind == "media-download":
+            raise TaskError("INPUT_INVALID")
+    else:
+        result["destination_dir"] = _destination(inputs.get("destination_dir"))
     if kind == "feishu-export":
         _feishu_url(source)
     if kind == "media-download":
@@ -51,12 +55,12 @@ def validate(kind, inputs):
     return result
 
 
-def read_event(kind):
+def read_event(kind, handoff=False):
     with open(os.environ["GITHUB_EVENT_PATH"], "rb") as stream:
         raw = stream.read(1024 * 1024 + 1)
     if len(raw) > 1024 * 1024:
         raise TaskError("INPUT_INVALID")
-    return validate(kind, json.loads(raw, object_pairs_hook=_unique_pairs)["inputs"])
+    return validate(kind, json.loads(raw, object_pairs_hook=_unique_pairs)["inputs"], handoff)
 
 
 def produce(kind, request, root):
@@ -128,23 +132,25 @@ def main():
     phase = "validate"
     try:
         phase, kind = sys.argv[1:3]
+        handoff = os.getenv("ARTIFACT_OUTPUT_MODE") == "handoff"
         if phase == "validate":
             report.initialize()
-            read_event(kind)
+            read_event(kind, handoff)
             report.set_stage(None, "prepare")
         elif phase == "prepare":
             report.set_stage(None, "prepare")
-            request = read_event(kind)
-            approved_remote_path(os.getenv("DOWNLOAD_REMOTE_PATH", ""))
-            if not os.getenv("RCLONE_CONFIG_CONTENT"):
-                raise TaskError("REMOTE_UNAVAILABLE")
+            request = read_event(kind, handoff)
+            if not handoff:
+                approved_remote_path(os.getenv("DOWNLOAD_REMOTE_PATH", ""))
+                if not os.getenv("RCLONE_CONFIG_CONTENT"):
+                    raise TaskError("REMOTE_UNAVAILABLE")
             with open(sys.argv[3], "x", encoding="utf-8") as out:
                 json.dump(request, out)
         elif phase in {"produce", "upload"}:
             if phase == "upload":
                 report.set_stage(None, "upload")
             with open(sys.argv[3], encoding="utf-8") as stream:
-                request = validate(kind, json.load(stream))
+                request = validate(kind, json.load(stream), handoff)
             root = Path(sys.argv[4])
             if phase == "produce":
                 produce(kind, request, root)

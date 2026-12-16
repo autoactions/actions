@@ -1,0 +1,107 @@
+name: web-screenshot-file
+on:
+  workflow_dispatch:
+    inputs:
+      attempt_id:
+        description: Server-owned logical Attempt ID
+        type: string
+        required: true
+      dispatch_id:
+        description: Server-owned dispatch correlation ID
+        type: string
+        required: true
+      capability_id:
+        description: Server-owned execution capability
+        type: string
+        required: true
+      source_url:
+        description: Approved public HTTPS source without credentials or query
+        type: string
+        required: true
+      full_page:
+        description: Capture full page instead of viewport
+        type: boolean
+        required: false
+        default: true
+
+env:
+  WORKFLOW_ACTION_PUBLIC: "true"
+  WORKFLOW_ACTION_TYPE: task
+  WORKFLOW_ACTION_OUTPUT_KIND: structured
+  WORKFLOW_ACTION_OUTPUT_SCHEMA: '{"type":"object","additionalProperties":false,"required":["status","stage","outcome","summary","reason","resume_condition","artifact_count","uploaded_count","skipped_count","not_attempted_count","verified_files","verified_files_truncated","failed_file","unknown_file"],"properties":{"status":{"type":"string","enum":["succeeded","failed","unknown"]},"stage":{"type":"string","enum":["validate","prepare","produce","upload","complete"]},"outcome":{"type":"string","enum":["uploaded","partial","unknown","failed"]},"summary":{"type":"string","maxLength":120},"reason":{"type":"string","maxLength":80},"resume_condition":{"type":"string","maxLength":80},"artifact_count":{"type":"integer","minimum":0},"uploaded_count":{"type":"integer","minimum":0},"skipped_count":{"type":"integer","minimum":0},"not_attempted_count":{"type":"integer","minimum":0},"verified_files":{"type":"array","items":{"type":"string","maxLength":48},"maxItems":4},"verified_files_truncated":{"type":"boolean"},"failed_file":{"type":"string","maxLength":48},"unknown_file":{"type":"string","maxLength":48},"file_key":{"type":"string","pattern":"^files/[0-9a-f-]{36}/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$","maxLength":171},"size_bytes":{"type":"integer","minimum":1,"maximum":536870912},"sha256":{"type":"string","pattern":"^[a-f0-9]{64}$","maxLength":64}}}'
+  WORKFLOW_ACTION_CONFIGURATION: '{"project":"workflow-files","environment":"Production","keys":[{"kind":"variable","name":"R2_ENDPOINT"},{"kind":"secret","name":"R2_UPLOAD_ACCESS_KEY_ID"},{"kind":"secret","name":"R2_UPLOAD_SECRET_ACCESS_KEY"}]}'
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  artifact:
+    runs-on: ubuntu-latest
+    # OIDC identity is pinned directly; a GitHub Environment is not required.
+    timeout-minutes: 300
+    steps:
+      - name: Checkout pinned dispatched revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Claim approved physical GitHub Task before any privileged action
+        shell: bash
+        env:
+          ATTEMPT_ID: ${{ inputs.attempt_id }}
+          DISPATCH_ID: ${{ inputs.dispatch_id }}
+          CAPABILITY_ID: ${{ inputs.capability_id }}
+          WORKFLOW_ACTION_CLAIM_URL: ${{ vars.WORKFLOW_ACTION_CLAIM_URL }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/github_action.py claim
+
+      - name: Validate public-source artifact request
+        id: validate
+        shell: bash
+        env:
+          ARTIFACT_OUTPUT_MODE: handoff
+          TASK_RESULT_FILE: ${{ runner.temp }}/artifact-task-result.json
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/artifact_task.py validate web-screenshot
+
+      - name: Read approved file configuration
+        env:
+          ATTEMPT_ID: ${{ inputs.attempt_id }}
+          DISPATCH_ID: ${{ inputs.dispatch_id }}
+          CAPABILITY_ID: ${{ inputs.capability_id }}
+          WORKFLOW_ACTION_CLAIM_URL: ${{ vars.WORKFLOW_ACTION_CLAIM_URL }}
+        run: python3 .github/scripts/github_action.py configuration
+
+      - name: Produce and upload verified isolated artifact
+        shell: bash
+        env:
+          ATTEMPT_ID: ${{ inputs.attempt_id }}
+          TASK_RESULT_FILE: ${{ runner.temp }}/artifact-task-result.json
+        run: |
+          set -euo pipefail
+          bash .github/scripts/artifact-task-runner.sh web-screenshot handoff
+
+      - name: Submit signed Artifact Task report
+        if: always() && steps.validate.outcome != 'skipped'
+        continue-on-error: true
+        shell: bash
+        env:
+          ATTEMPT_ID: ${{ inputs.attempt_id }}
+          DISPATCH_ID: ${{ inputs.dispatch_id }}
+          CAPABILITY_ID: ${{ inputs.capability_id }}
+          WORKFLOW_ACTION_CLAIM_URL: ${{ vars.WORKFLOW_ACTION_CLAIM_URL }}
+          TASK_RESULT_FILE: ${{ runner.temp }}/artifact-task-result.json
+        run: |
+          set +e
+          python3 .github/scripts/github_action.py result
+          result=$?
+          rm -f -- "$TASK_RESULT_FILE" "$TASK_RESULT_FILE.tmp"
+          exit "$result"
+
+      - name: Remove private configuration snapshot
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/workflow-task-configuration.json"

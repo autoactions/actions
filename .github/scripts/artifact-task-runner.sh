@@ -2,6 +2,9 @@
 set -euo pipefail
 umask 077
 kind="${1:-}"
+mode="${2:-direct}"
+case "$mode" in direct) ;; handoff) [[ "$kind" != media-download ]] ;; *) exit 2;; esac
+export ARTIFACT_OUTPUT_MODE="$mode"
 case "$kind" in media-download|feishu-export|web-screenshot) ;; *) exit 2;; esac
 [[ "${ATTEMPT_ID:-}" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$ ]]
 [[ "${RUNNER_TEMP:-}" == /* && -d "$RUNNER_TEMP" ]]
@@ -44,8 +47,10 @@ trap 'exit 143' TERM
 mkdir -m 700 "$task_dir/output" "$task_dir/secret" "$report_dir"
 install -m 600 "$TASK_RESULT_FILE" "$report_file"
 TASK_RESULT_FILE="$report_file" python3 "$repo/.github/scripts/artifact_task.py" prepare "$kind" "$task_dir/request.json"
-printf '%s' "$RCLONE_CONFIG_CONTENT" > "$task_dir/secret/rclone.conf"
-unset RCLONE_CONFIG_CONTENT
+if [[ "$mode" == direct ]]; then
+  printf '%s' "$RCLONE_CONFIG_CONTENT" > "$task_dir/secret/rclone.conf"
+  unset RCLONE_CONFIG_CONTENT
+fi
 # Builds receive neither source input nor runtime credentials.
 phase=build_source
 if [[ "$kind" == media-download ]]; then
@@ -60,6 +65,7 @@ FROM mcr.microsoft.com/playwright/python:v1.59.0-noble@sha256:d8d9811a0e7cfac967
 RUN pip install --no-cache-dir playwright==1.59.0 Pillow==13.0.0
 DOCKER
 fi
+if [[ "$mode" == direct ]]; then
 phase=build_uploader
 docker build --quiet -t "$upload_image" - <<'DOCKER'
 FROM python:3.12-alpine@sha256:b658b05ce9c4eb97ec6fc19424818a1f31993659c2b505a532f470e83807815d
@@ -67,6 +73,7 @@ RUN apk add --no-cache "rclone=1.75.2-r0"
 RUN pip install --no-cache-dir cryptography==46.0.3
 DOCKER
 docker run --rm --network none --entrypoint sh "$upload_image" -c 'echo "aa4d25a07f6e18bc04556062e34cc2a8c7e361381a857bd0f5a3f766152a214f  /usr/bin/rclone" | sha256sum -c -s'
+fi
 phase=network
 bash "$repo/.github/scripts/download-network.sh" setup
 armed=1
@@ -81,7 +88,7 @@ phase=produce
 python3 "$repo/.github/scripts/artifact_task_report.py" stage "$report_file" produce
 set +e
 producer_output="$(docker run "${common[@]}" --tmpfs /tmp:rw,nosuid,nodev,size=512m --shm-size=512m \
-  --volume "$task_dir/output:/output:rw" "$source_image" \
+  --env ARTIFACT_OUTPUT_MODE="$mode" --volume "$task_dir/output:/output:rw" "$source_image" \
   python /app/artifact_task.py produce "$kind" /request.json /output 2>&1 |
   grep -E '^ARTIFACT_TASK_(PRODUCE_OK|FAILED:[A-Z][A-Z0-9_]{0,79})$')"
 producer_status=$?
@@ -107,6 +114,11 @@ esac
 python3 "$repo/.github/scripts/artifact_task_report.py" produced "$report_file" "$artifact_count"
 # Only the trusted uploader receives the report and cloud credentials.
 phase=upload
+if [[ "$mode" == handoff ]]; then
+  TASK_RESULT_FILE="$report_file" python3 "$repo/.github/scripts/file_handoff.py" produce "$kind" "$task_dir/output"
+  phase=complete
+  exit 0
+fi
 python3 "$repo/.github/scripts/artifact_task_report.py" stage "$report_file" upload
 docker run "${common[@]}" --tmpfs /tmp:rw,nosuid,nodev,size=32m \
   --volume "$task_dir/output:/output:ro" \

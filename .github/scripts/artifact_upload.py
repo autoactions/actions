@@ -30,8 +30,8 @@ class UploadError(ValueError):
     """Safe constant outcome codes; never contain paths or remote details."""
 
 
-def fingerprint(path):
-    """Return size and MD5 for a quiescent, private regular file."""
+def fingerprint(path, algorithm="md5"):
+    """Return size and the requested digest for a quiescent regular file."""
     if not isinstance(path, (str, os.PathLike)):
         raise UploadError("LOCAL_UNVERIFIED")
     path = Path(path)
@@ -40,7 +40,7 @@ def fingerprint(path):
         if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or
                 before.st_size < 0):
             raise UploadError("LOCAL_UNVERIFIED")
-        digest = hashlib.md5(usedforsecurity=False)
+        digest = hashlib.new(algorithm, usedforsecurity=False)
         size = 0
         with path.open("rb") as source:
             opened = os.fstat(source.fileno())
@@ -60,7 +60,7 @@ def fingerprint(path):
                             x.st_mtime_ns, x.st_ctime_ns, x.st_nlink)
         if fields(opened) != fields(after) or fields(before) != fields(current) or size != after.st_size:
             raise UploadError("LOCAL_UNVERIFIED")
-        return {"size": size, "md5": digest.hexdigest()}
+        return {"size": size, algorithm: digest.hexdigest()}
     except (OSError, ValueError, TypeError):
         raise UploadError("LOCAL_UNVERIFIED") from None
 

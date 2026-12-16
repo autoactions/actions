@@ -1,0 +1,123 @@
+name: file-archive
+on:
+  workflow_dispatch:
+    inputs:
+      attempt_id:
+        description: Server-owned logical Attempt ID
+        type: string
+        required: true
+      dispatch_id:
+        description: Server-owned dispatch correlation ID
+        type: string
+        required: true
+      capability_id:
+        description: Server-owned execution capability
+        type: string
+        required: true
+      file_key:
+        description: File reference returned by a reviewed producer
+        type: string
+        required: true
+      size_bytes:
+        description: Expected file size in bytes
+        type: number
+        required: true
+      sha256:
+        description: Expected SHA-256 content digest
+        type: string
+        required: true
+      destination_dir:
+        description: Relative directory under the Owner-approved remote base
+        type: string
+        required: true
+
+env:
+  WORKFLOW_ACTION_PUBLIC: "true"
+  WORKFLOW_ACTION_TYPE: task
+  WORKFLOW_ACTION_OUTPUT_KIND: structured
+  WORKFLOW_ACTION_CONFIGURATION: '{"project":"workflow-files","environment":"Production","keys":[{"kind":"variable","name":"R2_ENDPOINT"},{"kind":"secret","name":"R2_READ_ACCESS_KEY_ID"},{"kind":"secret","name":"R2_READ_SECRET_ACCESS_KEY"}]}'
+  WORKFLOW_ACTION_INPUT_RULES: '{"file_key":{"pattern":"^files/[0-9a-f-]{36}/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$","maxLength":171,"examples":["files/11111111-1111-4111-8111-111111111111/screenshot.png"]},"size_bytes":{"type":"integer","minimum":1,"maximum":536870912},"sha256":{"pattern":"^[a-f0-9]{64}$","maxLength":64,"examples":["0000000000000000000000000000000000000000000000000000000000000000"]}}'
+  WORKFLOW_ACTION_OUTPUT_SCHEMA: '{"type":"object","additionalProperties":false,"required":["status","stage","outcome","summary","reason","resume_condition","artifact_count","uploaded_count","skipped_count","not_attempted_count","verified_files","verified_files_truncated","failed_file","unknown_file"],"properties":{"status":{"type":"string","enum":["succeeded","failed","unknown"]},"stage":{"type":"string","enum":["validate","prepare","produce","upload","complete"]},"outcome":{"type":"string","enum":["uploaded","partial","unknown","failed"]},"summary":{"type":"string","maxLength":120},"reason":{"type":"string","maxLength":80},"resume_condition":{"type":"string","maxLength":80},"artifact_count":{"type":"integer","minimum":0},"uploaded_count":{"type":"integer","minimum":0},"skipped_count":{"type":"integer","minimum":0},"not_attempted_count":{"type":"integer","minimum":0},"verified_files":{"type":"array","items":{"type":"string","maxLength":48},"maxItems":4},"verified_files_truncated":{"type":"boolean"},"failed_file":{"type":"string","maxLength":48},"unknown_file":{"type":"string","maxLength":48}}}'
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  artifact:
+    runs-on: ubuntu-latest
+    # OIDC identity is pinned directly; a GitHub Environment is not required.
+    timeout-minutes: 300
+    steps:
+      - name: Checkout pinned dispatched revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Claim approved physical GitHub Task before any privileged action
+        shell: bash
+        env:
+          ATTEMPT_ID: ${{ inputs.attempt_id }}
+          DISPATCH_ID: ${{ inputs.dispatch_id }}
+          CAPABILITY_ID: ${{ inputs.capability_id }}
+          WORKFLOW_ACTION_CLAIM_URL: ${{ vars.WORKFLOW_ACTION_CLAIM_URL }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/github_action.py claim
+
+      - name: Validate file reference
+        id: validate
+        shell: bash
+        env:
+          TASK_RESULT_FILE: ${{ runner.temp }}/artifact-task-result.json
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/file_handoff.py validate
+
+      - name: Read approved file configuration
+        env:
+          ATTEMPT_ID: ${{ inputs.attempt_id }}
+          DISPATCH_ID: ${{ inputs.dispatch_id }}
+          CAPABILITY_ID: ${{ inputs.capability_id }}
+          WORKFLOW_ACTION_CLAIM_URL: ${{ vars.WORKFLOW_ACTION_CLAIM_URL }}
+        run: python3 .github/scripts/github_action.py configuration
+
+      - name: Prepare pinned archive client dependencies
+        run: |
+          python3 -m pip install --target "$RUNNER_TEMP/file-archive-deps" cryptography==46.0.3
+          python3 .github/scripts/session_rclone.py install
+
+      - name: Archive verified file
+        shell: bash
+        env:
+          ATTEMPT_ID: ${{ inputs.attempt_id }}
+          TASK_RESULT_FILE: ${{ runner.temp }}/artifact-task-result.json
+          DOWNLOAD_REMOTE_PATH: ${{ vars.DOWNLOAD_REMOTE_PATH }}
+          RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}
+        run: |
+          set -euo pipefail
+          PYTHONPATH="$RUNNER_TEMP/file-archive-deps" python3 .github/scripts/file_handoff.py archive
+
+      - name: Submit signed Artifact Task report
+        if: always() && steps.validate.outcome != 'skipped'
+        continue-on-error: true
+        shell: bash
+        env:
+          ATTEMPT_ID: ${{ inputs.attempt_id }}
+          DISPATCH_ID: ${{ inputs.dispatch_id }}
+          CAPABILITY_ID: ${{ inputs.capability_id }}
+          WORKFLOW_ACTION_CLAIM_URL: ${{ vars.WORKFLOW_ACTION_CLAIM_URL }}
+          TASK_RESULT_FILE: ${{ runner.temp }}/artifact-task-result.json
+        run: |
+          set +e
+          python3 .github/scripts/github_action.py result
+          result=$?
+          rm -f -- "$TASK_RESULT_FILE" "$TASK_RESULT_FILE.tmp"
+          exit "$result"
+
+      - name: Remove private configuration snapshot
+        if: always()
+        run: |
+          rm -f -- "$RUNNER_TEMP/workflow-task-configuration.json"
+          rm -rf -- "$RUNNER_TEMP/file-archive-deps"

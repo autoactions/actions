@@ -463,3 +463,40 @@ These changes preserve the existing Workflow MCP wire contract.
 PRs retain static, protocol and deterministic Tunnel behavior checks. Routine CI does not allocate or connect a public Tunnel; public reachability and authentication are verified through actual Session acceptance. The existing isolated loopback integration checks remain in place. Every main push in the maintenance and actual executor repositories runs the existing real Linux services, OpenList/PostgreSQL, download network isolation and Windows smoke checks. A maintenance-repository receipt cannot substitute for successful CI of the exact main SHA in the actual executor. Add targeted pre-merge verification when platform-specific risk warrants it. No CI run grants production dispatch or repository synchronization authority.
 
 Session Ready reports the same immutable Runner hold deadline (epoch milliseconds) for Ubuntu, Windows, Chrome, Code Server and OpenList. This field is for Portal display only; idle/normal Stop and physical termination still govern the lifecycle. Deploy the compatible Workflow Worker before activating this callback change.
+
+
+### Temporary file handoff (Spec #1401)
+
+The existing `web-screenshot` and `feishu-export` Tasks retain their direct
+Koofr delivery contracts and single-Runner execution. Use
+`github.web-screenshot-file` or `github.feishu-export-file` when the produced
+file must be consumed by a separate Task. Both reuse the existing isolated
+source implementation; the trusted host uploads the single file to private
+R2 after the source container exits. The signed result adds `file_key`,
+`size_bytes` and `sha256`. No credentials or signed URLs are outputs.
+
+`github.file-archive` maps those three fields from a successful dependency
+Step and accepts a relative `destination_dir` under the existing approved
+Koofr base. It retrieves the immutable object, checks length and SHA-256,
+and reuses the existing create-only verified archive uploader. It does not
+reproduce the upstream file when missing, expired or inaccessible. Example
+consumer inputs (with the producer in `needs`):
+
+```yaml
+file_key: {ref: steps.produce.output.file_key}
+size_bytes: {ref: steps.produce.output.size_bytes}
+sha256: {ref: steps.produce.output.sha256}
+destination_dir: reports
+```
+
+Initial implementation supports single files up to 512 MiB, using the
+dedicated private Standard bucket `mcp-workers-workflow-files`. The reviewed
+Configuration project `workflow-files` / `Production` provides
+`R2_ENDPOINT` and the corresponding `R2_UPLOAD_ACCESS_KEY_ID` /
+`R2_UPLOAD_SECRET_ACCESS_KEY` or `R2_READ_ACCESS_KEY_ID` /
+`R2_READ_SECRET_ACCESS_KEY`. These are proposed bucket-scoped credentials,
+not provisioned by source or CI. Producers need object read/write access;
+the consumer needs only read. Existing Koofr credentials remain unchanged.
+Configure native Lifecycle only after retention and recovery are verified.
+Actual production provisioning, authorization, and end-to-end acceptance
+remain separately controlled by #1401.

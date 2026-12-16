@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 STAGES = {"validate", "prepare", "produce", "upload", "complete"}
-UNKNOWN_CODES = {"REMOTE_UNKNOWN", "REMOTE_UNVERIFIED"}
+UNKNOWN_CODES = {"REMOTE_UNKNOWN", "REMOTE_UNVERIFIED", "R2_OUTCOME_UNKNOWN"}
 MAX_REPORT_BYTES = 3500
 
 
@@ -47,6 +47,10 @@ def _read(path):
         value = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(value, dict):
             report.update({key: value[key] for key in report if key in value})
+            if report["stage"] == "complete" and report["status"] == "succeeded":
+                for key in ("file_key", "size_bytes", "sha256"):
+                    if key in value:
+                        report[key] = value[key]
     except (OSError, ValueError, TypeError):
         pass
     return report
@@ -221,7 +225,7 @@ def begin_upload(path, name, remaining):
     _write(target, report)
 
 
-def record_upload(path, name, status, remaining):
+def record_upload(path, name, status, remaining, *, file_reference=None):
     target = _path(path)
     report = _read(target)
     report["unknown_file"] = ""
@@ -238,7 +242,17 @@ def record_upload(path, name, status, remaining):
         report["verified_files"].append(entry)
     else:
         report["verified_files_truncated"] = True
+    if file_reference is not None:
+        if (report["artifact_count"] != 1 or status != "verified" or remaining != 0
+                or report["uploaded_count"] != 1 or report["skipped_count"]
+                or report["failed_file"] or report["reason"]
+                or set(file_reference) != {"file_key", "size_bytes", "sha256"}):
+            raise ValueError("invalid file handoff receipt")
+        report.update(file_reference)
+        report["stage"] = "complete"
     _refresh(report)
+    if file_reference is not None and report["status"] != "succeeded":
+        raise ValueError("file handoff not verified")
     _write(target, report)
 
 
