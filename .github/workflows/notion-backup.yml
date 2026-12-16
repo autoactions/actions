@@ -21,7 +21,7 @@ env:
   WORKFLOW_ACTION_OUTPUT_KIND: structured
   WORKFLOW_ACTION_OUTPUT_SCHEMA: '{"type":"object","additionalProperties":false,"required":["status","stage","summary"],"properties":{"status":{"type":"string","enum":["succeeded","failed","unknown"]},"stage":{"type":"string","maxLength":80},"summary":{"type":"string","maxLength":300},"reason":{"type":"string","maxLength":100},"archive":{"type":"string","maxLength":128},"bytes":{"type":"integer","minimum":0},"sha256":{"type":"string","maxLength":64},"md5":{"type":"string","maxLength":32},"backup_verified":{"type":"boolean"},"retained":{"type":"integer","minimum":0}}}'
   ATTEMPT_ID: ${{ inputs.attempt_id }}
-  WORKFLOW_ACTION_CONFIGURATION: '{"project":"notion-backup","environment":"Production","keys":[{"kind":"variable","name":"NOTION_BACKUP_CONFIG"},{"kind":"secret","name":"NOTION_BACKUP_PASSWORD"}]}'
+  WORKFLOW_ACTION_CONFIGURATION: '{"variables":["NOTION_BACKUP_CONFIG"],"secrets":["NOTION_BACKUP_PASSWORD"]}'
 
 permissions:
   contents: read

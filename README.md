@@ -145,7 +145,7 @@ or unauthenticated Profile fails the backup; use the normal fixed Ubuntu
 browser login and verified normal close to repair it.
 
 The Task has no public destination, URL, credential or Profile parameters.
-After the coordinated #1396 cutover, configure `NOTION_BACKUP_CONFIG` as a Variable in Configuration project `notion-backup`, environment `Production`:
+After the coordinated #1431 cutover, configure `VAR_NOTION_BACKUP_CONFIG` as a Variable on the Workflow Worker:
 ```json
 {
   "roots": {
@@ -167,9 +167,9 @@ Chinese labels. Unknown menu or export settings fail rather than exporting
 a different format or view. No private Notion export endpoint or API token
 is used.
 
-Set `NOTION_BACKUP_PASSWORD` as a Secret in the same Configuration scope to a strong independently
+Set `SECRET_NOTION_BACKUP_PASSWORD` as a Secret on the Workflow Worker to a strong independently
 retained recovery password. Reuse `SESSION_CACHE_KEY` (with the existing
-legacy compatibility) and the existing Repository Secret `RCLONE_CONFIG` (shared by other consumers, not copied into Configuration). The Task reads its reviewed configuration once after Claim, uses a private temporary file, and cleans it up after execution. The Action declaration changes its reviewed digest: the compatible Worker and valid configuration must be ready before coordinating Actions main and republishing the approved Plan. Retain the existing production configuration until the cutover is verified and retirement authorized. The browser receives neither the
+legacy compatibility) and the existing Repository Secret `RCLONE_CONFIG` (shared by other consumers, retained in GitHub). The Task reads its reviewed configuration once after Claim, uses a private temporary file, and cleans it up after execution. The Action declaration changes its reviewed digest: the compatible Worker and valid configuration must be ready before coordinating Actions main and republishing the approved Plan. Retain the existing production configuration until the cutover is verified and retirement authorized. The browser receives neither the
 backup password nor rclone credentials. After Chrome closes, the original
 native ZIPs, manifest and offline reading instructions are packaged as a
 standard TAR and encrypted using GPG symmetric AES256. Decrypt and compare
@@ -491,10 +491,9 @@ destination_dir: reports
 
 Initial implementation supports single files up to 512 MiB, using the
 dedicated private Standard bucket `mcp-workers-workflow-files`. The reviewed
-Configuration project `workflow-files` / `Production` provides
-`R2_ENDPOINT` and the corresponding `R2_UPLOAD_ACCESS_KEY_ID` /
-`R2_UPLOAD_SECRET_ACCESS_KEY` or `R2_READ_ACCESS_KEY_ID` /
-`R2_READ_SECRET_ACCESS_KEY`. These are proposed bucket-scoped credentials,
+Workflow Worker provides native Variable `VAR_R2_ENDPOINT` and the corresponding Secrets `SECRET_R2_UPLOAD_ACCESS_KEY_ID` /
+`SECRET_R2_UPLOAD_SECRET_ACCESS_KEY` or `SECRET_R2_READ_ACCESS_KEY_ID` /
+`SECRET_R2_READ_SECRET_ACCESS_KEY`. Tasks declare only the corresponding logical names in the `variables` and `secrets` arrays of `WORKFLOW_ACTION_CONFIGURATION`. These are proposed bucket-scoped credentials,
 not provisioned by source or CI. Producers need object read/write access;
 the consumer needs only read. Existing Koofr credentials remain unchanged.
 Configure native Lifecycle only after retention and recovery are verified.

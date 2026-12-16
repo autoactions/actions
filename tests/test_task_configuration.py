@@ -13,7 +13,7 @@ import github_action as action
 
 class TaskConfigurationTests(unittest.TestCase):
     def test_snapshot_is_private_and_not_replaced(self):
-        values = {"CONFIG": "line 1\nline 2", "config": "different", "apiKey": "fixture", "PASSWORD": "fixture", "__proto__": "ordinary key"}
+        values = {"CONFIG": "line 1\nline 2", "API_KEY": "fixture", "PASSWORD": "fixture", "EMPTY_VARIABLE": ""}
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {"RUNNER_TEMP": temp}), patch.object(action, "configuration", return_value=("attempt", "aud", "https://example.invalid/github/action/claim")), patch.object(action, "github_token", return_value="fixture-jwt"), patch.object(action.OPENER, "open") as transport:
             response = MagicMock(status=200)
             response.read.return_value = json.dumps({"result": "configuration", "values": values}).encode()
@@ -36,8 +36,10 @@ class TaskConfigurationTests(unittest.TestCase):
             with self.assertRaisesRegex(action.SafeProtocolError, "snapshot_unavailable"):
                 action.task_configuration_values()
             response = MagicMock(status=200)
-            response.read.return_value = b'{"result":"configuration","values":{"PASSWORD":123}}'
-            transport.return_value.__enter__.return_value = response
-            with self.assertRaisesRegex(action.SafeProtocolError, "configuration_unavailable"):
-                action.fetch_task_configuration()
-            self.assertFalse(action.task_configuration_path().exists())
+            for values in ({"PASSWORD": 123}, {"lowercase": "fixture"}, {}, {"A" * 81: "fixture"}):
+                with self.subTest(values=tuple(values)):
+                    response.read.return_value = json.dumps({"result": "configuration", "values": values}).encode()
+                    transport.return_value.__enter__.return_value = response
+                    with self.assertRaisesRegex(action.SafeProtocolError, "configuration_unavailable"):
+                        action.fetch_task_configuration()
+                    self.assertFalse(action.task_configuration_path().exists())
