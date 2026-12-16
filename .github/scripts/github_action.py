@@ -162,6 +162,73 @@ def assert_status(stage, ready_payload=None):
 
 
 
+# A reviewed Task gets one bounded snapshot, outside dispatch, outputs and logs.
+# The private file stays in the hosted job's temporary directory until cleanup.
+def task_configuration_path():
+    return pathlib.Path(os.environ["RUNNER_TEMP"]) / "workflow-task-configuration.json"
+
+
+def fetch_task_configuration():
+    attempt, audience, claim = configuration()
+    path = task_configuration_path()
+    if path.exists() or path.is_symlink():
+        raise SafeProtocolError("configuration_snapshot_exists")
+    jwt = github_token(audience)
+    request = urllib.request.Request(
+        claim[:-len("/claim")] + "/configuration", method="POST",
+        data=json.dumps({"attemptId": attempt}).encode("utf-8"),
+        headers={"Authorization": "Bearer " + jwt, "Content-Type": "application/json"},
+    )
+    try:
+        with OPENER.open(request, timeout=30) as response:
+            raw = response.read(512 * 1024 + 1)
+            if response.status != 200 or len(raw) > 512 * 1024:
+                raise ValueError()
+        data = json.loads(raw)
+        if type(data) is not dict or set(data) != {"result", "values"} or data["result"] != "configuration":
+            raise ValueError()
+        values = data["values"]
+        if type(values) is not dict or not values or len(values) > 32 or any(
+            not re.fullmatch(r"[A-Z_][A-Z0-9_]{0,127}", k) or not isinstance(v, str)
+            for k, v in values.items()
+        ):
+            raise ValueError()
+    except urllib.error.HTTPError as failure:
+        code = failure.code
+        failure.close()
+        raise SafeProtocolError("configuration_request_http_" + str(code)) from None
+    except Exception:
+        raise SafeProtocolError("configuration_unavailable") from None
+    # Exclusive creation avoids overwriting the snapshot used by an active task.
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(values, stream, ensure_ascii=False)
+        except Exception:
+            path.unlink(missing_ok=True)
+            raise
+    except Exception:
+        raise SafeProtocolError("configuration_snapshot_write_failed") from None
+
+
+def task_configuration_values():
+    path = task_configuration_path()
+    try:
+        with path.open("r", encoding="utf-8") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError()
+            raw = stream.read(512 * 1024 + 1)
+        if len(raw) > 512 * 1024:
+            raise ValueError()
+        values = json.loads(raw)
+        if type(values) is not dict:
+            raise ValueError()
+        return values
+    except Exception:
+        raise SafeProtocolError("configuration_snapshot_unavailable") from None
+
+
 def submit_result():
     """Submit one bounded, signed Task receipt with idempotent transport recovery."""
     attempt, audience, claim = configuration()
@@ -226,6 +293,8 @@ def main():
     try:
         if mode == "claim":
             assert_status(mode)
+        elif mode == "configuration":
+            fetch_task_configuration()
         elif mode == "result":
             submit_result()
         else:
@@ -236,7 +305,7 @@ def main():
         raise SystemExit(1)
     except Exception:
         print("GitHub Action protocol step failed: " +
-              ("invalid" if mode not in ("claim", "result") else mode), file=sys.stderr)
+              ("invalid" if mode not in ("claim", "result", "configuration") else mode), file=sys.stderr)
         raise SystemExit(1)
 
 
