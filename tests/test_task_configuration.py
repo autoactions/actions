@@ -22,7 +22,9 @@ class TaskConfigurationTests(unittest.TestCase):
             req = transport.call_args.args[0]
             self.assertEqual(json.loads(req.data), {"attemptId": "attempt"})
             self.assertEqual(req.full_url, "https://example.invalid/github/action/configuration")
-            self.assertEqual(stat.S_IMODE(action.task_configuration_path().stat().st_mode), 0o600)
+            # POSIX mode bits are not a Windows ACL assertion.
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE(action.task_configuration_path().stat().st_mode), 0o600)
             self.assertEqual(action.task_configuration_values(), values)
             with self.assertRaisesRegex(action.SafeProtocolError, "snapshot_exists"):
                 action.fetch_task_configuration()
