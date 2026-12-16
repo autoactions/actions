@@ -13,7 +13,7 @@ import github_action as action
 
 class TaskConfigurationTests(unittest.TestCase):
     def test_snapshot_is_private_and_not_replaced(self):
-        values = {"CONFIG": "line 1\nline 2", "PASSWORD": "fixture"}
+        values = {"CONFIG": "line 1\nline 2", "config": "different", "apiKey": "fixture", "PASSWORD": "fixture", "__proto__": "ordinary key"}
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {"RUNNER_TEMP": temp}), patch.object(action, "configuration", return_value=("attempt", "aud", "https://example.invalid/github/action/claim")), patch.object(action, "github_token", return_value="fixture-jwt"), patch.object(action.OPENER, "open") as transport:
             response = MagicMock(status=200)
             response.read.return_value = json.dumps({"result": "configuration", "values": values}).encode()

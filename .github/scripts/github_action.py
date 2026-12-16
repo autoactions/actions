@@ -189,7 +189,7 @@ def fetch_task_configuration():
             raise ValueError()
         values = data["values"]
         if type(values) is not dict or not values or len(values) > 32 or any(
-            not re.fullmatch(r"[A-Z_][A-Z0-9_]{0,127}", k) or not isinstance(v, str)
+            not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", k) or not isinstance(v, str)
             for k, v in values.items()
         ):
             raise ValueError()
