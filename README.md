@@ -145,7 +145,7 @@ or unauthenticated Profile fails the backup; use the normal fixed Ubuntu
 browser login and verified normal close to repair it.
 
 The Task has no public destination, URL, credential or Profile parameters.
-Configure `NOTION_BACKUP_CONFIG` as an Owner-managed repository Variable:
+After the coordinated #1396 cutover, configure `NOTION_BACKUP_CONFIG` as a Variable in Configuration project `notion-backup`, environment `Production`:
 ```json
 {
   "roots": {
@@ -167,9 +167,9 @@ Chinese labels. Unknown menu or export settings fail rather than exporting
 a different format or view. No private Notion export endpoint or API token
 is used.
 
-Set the repository Secret `NOTION_BACKUP_PASSWORD` to a strong independently
+Set `NOTION_BACKUP_PASSWORD` as a Secret in the same Configuration scope to a strong independently
 retained recovery password. Reuse `SESSION_CACHE_KEY` (with the existing
-legacy compatibility) and `RCLONE_CONFIG`. The browser receives neither the
+legacy compatibility) and the existing Repository Secret `RCLONE_CONFIG` (shared by other consumers, not copied into Configuration). The Task reads its reviewed configuration once after Claim, uses a private temporary file, and cleans it up after execution. The Action declaration changes its reviewed digest: the compatible Worker and valid configuration must be ready before coordinating Actions main and republishing the approved Plan. Retain the existing production configuration until the cutover is verified and retirement authorized. The browser receives neither the
 backup password nor rclone credentials. After Chrome closes, the original
 native ZIPs, manifest and offline reading instructions are packaged as a
 standard TAR and encrypted using GPG symmetric AES256. Decrypt and compare

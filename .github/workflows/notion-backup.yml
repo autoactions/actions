@@ -21,7 +21,7 @@ env:
   WORKFLOW_ACTION_OUTPUT_KIND: structured
   WORKFLOW_ACTION_OUTPUT_SCHEMA: '{"type":"object","additionalProperties":false,"required":["status","stage","summary"],"properties":{"status":{"type":"string","enum":["succeeded","failed","unknown"]},"stage":{"type":"string","maxLength":80},"summary":{"type":"string","maxLength":300},"reason":{"type":"string","maxLength":100},"archive":{"type":"string","maxLength":128},"bytes":{"type":"integer","minimum":0},"sha256":{"type":"string","maxLength":64},"md5":{"type":"string","maxLength":32},"backup_verified":{"type":"boolean"},"retained":{"type":"integer","minimum":0}}}'
   ATTEMPT_ID: ${{ inputs.attempt_id }}
-  NOTION_BACKUP_CONFIG: ${{ vars.NOTION_BACKUP_CONFIG }}
+  WORKFLOW_ACTION_CONFIGURATION: '{"project":"notion-backup","environment":"Production","keys":[{"kind":"variable","name":"NOTION_BACKUP_CONFIG"},{"kind":"secret","name":"NOTION_BACKUP_PASSWORD"}]}'
 
 permissions:
   contents: read
@@ -53,6 +53,14 @@ jobs:
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: python3 .github/scripts/notion_backup.py initialize
+
+      - name: Read approved Task configuration snapshot
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          DISPATCH_ID: ${{ inputs.dispatch_id }}
+          CAPABILITY_ID: ${{ inputs.capability_id }}
+          WORKFLOW_ACTION_CLAIM_URL: ${{ vars.WORKFLOW_ACTION_CLAIM_URL }}
+        run: python3 .github/scripts/notion_backup.py configuration
 
       - name: Prepare pinned browser and Koofr client dependencies
         run: |
@@ -92,7 +100,6 @@ jobs:
       - name: Encrypt and publish verified backup to approved destination
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
-          NOTION_BACKUP_PASSWORD: ${{ secrets.NOTION_BACKUP_PASSWORD }}
           RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}
         run: |
           PYTHONPATH="$RUNNER_TEMP/notion-backup-deps" python3 .github/scripts/notion_backup.py publish
@@ -111,4 +118,4 @@ jobs:
         if: always() && steps.claim.outcome == 'success'
         run: |
           rm -rf -- "$RUNNER_TEMP/notion-backup" "$RUNNER_TEMP/notion-backup-deps" "$RUNNER_TEMP/session-browser-cache"
-          rm -f -- "$RUNNER_TEMP/notion-backup-result.json" "$RUNNER_TEMP/notion-backup-result.tmp"
+          rm -f -- "$RUNNER_TEMP/notion-backup-result.json" "$RUNNER_TEMP/notion-backup-result.tmp" "$RUNNER_TEMP/workflow-task-configuration.json"

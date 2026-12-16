@@ -2,6 +2,7 @@ import csv
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import shutil
@@ -44,6 +45,38 @@ def write_zip(path, missing=None, invalid_media=False, relation=P2, second_title
     with zipfile.ZipFile(path, "w") as archive:
         for name, body in members.items():
             archive.writestr(name, body)
+
+
+class ConfigurationReceiptTests(unittest.TestCase):
+    def run_command(self, command):
+        previous_umask = os.umask(0o077)
+        try:
+            with patch.object(backup, "reviewed_runner", return_value=True), patch.object(sys, "argv", ["notion_backup.py", command]):
+                return backup.main()
+        finally:
+            os.umask(previous_umask)
+
+    def test_configuration_failures_do_not_report_dependencies(self):
+        for reason in ("configuration_request_http_404", "configuration_request_http_403", "configuration_request_http_503", "configuration_unavailable", "configuration_snapshot_write_failed"):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as tmp, patch.dict("os.environ", {"RUNNER_TEMP": tmp, "ATTEMPT_ID": "123e4567-e89b-42d3-a456-426614174000"}):
+                self.assertEqual(self.run_command("initialize"), 0)
+                self.assertEqual(json.loads(backup.result_path().read_text())["stage"], "configuration")
+                with patch.object(backup, "fetch_task_configuration", side_effect=backup.SafeProtocolError(reason)):
+                    self.assertEqual(self.run_command("configuration"), 1)
+                self.assertEqual(json.loads(backup.result_path().read_text()), {"status": "failed", "stage": "configuration", "summary": "Backup configuration not read", "reason": reason.upper()})
+
+    def test_dependencies_stage_only_after_configuration_is_read_and_validated(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict("os.environ", {"RUNNER_TEMP": tmp, "ATTEMPT_ID": "123e4567-e89b-42d3-a456-426614174000"}):
+            self.assertEqual(self.run_command("initialize"), 0)
+            values = {"NOTION_BACKUP_CONFIG": json.dumps(CONFIG), "NOTION_BACKUP_PASSWORD": "synthetic-password"}
+            with patch.object(backup, "fetch_task_configuration"), patch.object(backup, "task_configuration_values", return_value=values):
+                self.assertEqual(self.run_command("configuration"), 0)
+            self.assertEqual(json.loads(backup.result_path().read_text()), {"status": "failed", "stage": "dependencies", "summary": "Backup dependencies not prepared"})
+            self.assertEqual(self.run_command("initialize"), 0)
+            with patch.object(backup, "fetch_task_configuration"), patch.object(backup, "task_configuration_values", return_value={**values, "NOTION_BACKUP_PASSWORD": ""}):
+                self.assertEqual(self.run_command("configuration"), 1)
+            self.assertEqual(json.loads(backup.result_path().read_text())["reason"], "CONFIGURATION_PASSWORD_MISSING")
+            self.assertEqual(json.loads(backup.result_path().read_text())["stage"], "configuration")
 
 
 class NativeArchiveTests(unittest.TestCase):
@@ -276,10 +309,11 @@ class RetentionTests(unittest.TestCase):
             self.store.upload = upload
             self.store.download_verified = readback
             env = {"RUNNER_TEMP": tmp, "GITHUB_RUN_ID": "9",
-                   "GITHUB_RUN_ATTEMPT": "1", "NOTION_BACKUP_PASSWORD": "fixture",
+                   "GITHUB_RUN_ATTEMPT": "1",
                    "RCLONE_CONFIG_CONTENT": "fixture"}
             with patch.dict("os.environ", env), patch.object(backup, "task_root", return_value=root), \
                  patch.object(backup, "config", return_value={"destination": DEST}), \
+                 patch.object(backup, "task_configuration_values", return_value={"NOTION_BACKUP_PASSWORD": "fixture"}), \
                  patch.object(backup, "encrypt", return_value=cipher), \
                  patch("artifact_upload.RcloneArtifactStore", return_value=self.store):
                 with self.assertRaisesRegex(export.BackupError, "RETENTION_HISTORY_INVALID"):

@@ -14,7 +14,8 @@ import uuid
 import notion_export as export
 from notion_export import BackupError
 import session_browser_cache as cache
-from github_action import reviewed_runner
+from github_action import (SafeProtocolError, fetch_task_configuration, reviewed_runner,
+                           task_configuration_values)
 
 
 def task_root():
@@ -35,10 +36,22 @@ def receipt(status, stage, summary, **extra):
 
 
 def config():
-    return export.configuration(os.environ["NOTION_BACKUP_CONFIG"])
+    return export.configuration(task_configuration_values()["NOTION_BACKUP_CONFIG"])
 
 
 def initialize():
+    receipt("failed", "configuration", "Backup configuration not read")
+
+
+def read_configuration():
+    try:
+        fetch_task_configuration()
+        config()
+        password = task_configuration_values().get("NOTION_BACKUP_PASSWORD")
+        if not isinstance(password, str) or not password:
+            raise BackupError("CONFIGURATION_PASSWORD_MISSING")
+    except SafeProtocolError as error:
+        raise BackupError(str(error).upper()) from None
     receipt("failed", "dependencies", "Backup dependencies not prepared")
 
 
@@ -203,7 +216,7 @@ def publish():
     root = task_root()
     cfg = config()
     receipt("failed", "encrypt", "Archive encryption not completed")
-    target = encrypt(root, os.environ.pop("NOTION_BACKUP_PASSWORD", ""))
+    target = encrypt(root, task_configuration_values()["NOTION_BACKUP_PASSWORD"])
     receipt("failed", "publish_prepare", "Backup destination not prepared")
     content = os.environ.pop("RCLONE_CONFIG_CONTENT", "")
     binary, _ = session_rclone.paths()
@@ -256,7 +269,8 @@ def main():
     except (KeyError, ValueError):
         raise BackupError("ATTEMPT_INVALID") from None
     command = sys.argv[1]
-    commands = {"initialize": initialize, "prepare": prepare, "restore": restore,
+    commands = {"initialize": initialize, "configuration": read_configuration,
+                "prepare": prepare, "restore": restore,
                 "collect": collect, "publish": publish}
     if command not in commands:
         raise BackupError("COMMAND_INVALID")
