@@ -122,7 +122,8 @@ jobs:
         run: printf '/mcp-workers/\n' >> "$GITHUB_WORKSPACE/.git/info/exclude"
       - name: Install Workflow Consumer workspace
         working-directory: mcp-workers
-        run: pnpm install --frozen-lockfile --ignore-scripts --filter workflow-mcp-worker...
+        # #1404: Workflow still imports the Configuration app during cutover.
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter workflow-mcp-worker... --filter configuration-worker...
       - name: Validate actual Actions Provider contracts through Workflow Consumer
         working-directory: mcp-workers
         env:

@@ -24,6 +24,9 @@ const owner={name:'REMOTE_CONTROL_OWNER',type:'service',
  environment:'production'};
 const pin={name:'ACTIONS_DEPLOYMENT_ID',type:'plain_text',text:provider};
 const bindings=[service,owner];
+const configuration={name:'CONFIGURATION',type:'service',service:'configuration-worker',
+ entrypoint:'ConfigurationEntrypoint',environment:'production'};
+const rpcBindings=[...bindings,configuration];
 const versionBindings=[
  {name:'BARK_DEVICE_KEY',type:'secret_text'},{name:'BARK_ENCRYPTION_KEY',type:'secret_text'},
  {name:'CF_VERSION_METADATA',type:'version_metadata'},
@@ -34,7 +37,7 @@ const ps={bindings:versionBindings};
 const secrets=[{name:'BARK_DEVICE_KEY'},{name:'BARK_ENCRYPTION_KEY'}];
 const deployed=(first,second)=>({deployments:[{versions:[{version_id:first,percentage:100}]},
  {versions:[{version_id:second,percentage:100}]}]});
-function fixture({operation='upgrade',live=provider,changes={}}={}){
+function fixture({operation='upgrade',live=provider,changes={},consumerBindings=bindings}={}){
  const calls=[];
  const fetcher=async(url,opt={})=>{
   const u=new URL(url),path=u.pathname,sql=opt.body?JSON.parse(opt.body).sql:'';
@@ -45,7 +48,7 @@ function fixture({operation='upgrade',live=provider,changes={}}={}){
     {deployments:[{versions:[{version_id:live,percentage:100}]}]};
   else if(path.endsWith('/cloudflare-actions/settings'))result=ps;
   else if(path.endsWith('/cloudflare-actions/secrets'))result=secrets;
-  else if(path.endsWith('/workflow-mcp-worker/settings'))result={bindings};
+  else if(path.endsWith('/workflow-mcp-worker/settings'))result={bindings:consumerBindings};
   else if(path.endsWith('/workflow-mcp-worker/deployments'))
    result={deployments:[{versions:[{version_id:consumer,percentage:100}]}]};
   else if(path.endsWith('/workers/cloudflare-actions/versions/'+provider))result=version(provider);
@@ -106,7 +109,18 @@ test('Provider/Consumer trust and reviewed retained-version constraints',()=>{
  assert.equal(verifyConsumerBinding({bindings}),true);
  assert.equal(verifyConsumerBinding({bindings:[
   {...service,environment:undefined},{...owner,environment:undefined}]}),true);
- for(const b of [[pin],[service],[owner],[service,service],[owner,owner],[...bindings,pin],
+ assert.equal(verifyConsumerBinding({bindings:rpcBindings}),true);
+ assert.equal(verifyConsumerBinding({bindings:rpcBindings.map(v=>({...v,environment:undefined}))}),true);
+ for(const b of [
+  [...bindings,{...configuration,service:'unexpected'}],
+  [...bindings,{...configuration,entrypoint:'WrongEntrypoint'}],
+  [...bindings,{...configuration,environment:'staging'}],
+  [...bindings,{...configuration,type:'plain_text'}],
+  [...rpcBindings,configuration],
+  [...rpcBindings,{name:'OTHER',type:'service'}],
+  [...rpcBindings,pin],
+  [owner,configuration],[service,configuration],
+  [pin],[service],[owner],[service,service],[owner,owner],[...bindings,pin],
   [...bindings,{...pin,name:'BARK_ACTION_DEPLOYMENT_ID'}],
   [...bindings,{...pin,name:'WEIXIN_ACTION_DEPLOYMENT_ID'}],
   [{...service,entrypoint:'Evil'},owner],
@@ -250,4 +264,12 @@ test('postflight validates the configured sender in both live settings and the i
   }});
   await assert.rejects(()=>readOnlyMaintenancePreflight({...compatible,EMAIL_DOMAIN:domain},drift.fetcher,target,'after'),/sender mismatch/);
  }
+});
+
+test('protected maintenance checks both exact Consumer topologies for upgrade, compatible upgrade and rollback',async()=>{
+ for(const consumerBindings of [bindings,rpcBindings])
+  for(const [e,operation] of [[env,'upgrade'],[compatible,'compatible-upgrade'],[rollback,'rollback']]){
+   const {fetcher}=fixture({operation,consumerBindings});
+   assert.equal(await readOnlyMaintenancePreflight(e,fetcher),provider);
+  }
 });

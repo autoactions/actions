@@ -57,6 +57,14 @@ export function verifyConsumerBinding(x){
   ['REMOTE_CONTROL_OWNER',{service:'remote-control-mcp-worker',entrypoint:'WorkflowOwnerControl'}],
  ]);
  const services=Array.isArray(b)?b.filter(v=>v.type==='service'):[];
+ // Accept only the two reviewed Consumer topologies during Configuration
+ // cutover and rollback. A binding with the same name but another type is drift.
+ const configuration=Array.isArray(b)?b.filter(v=>v.name==='CONFIGURATION'):[];
+ if(configuration.length){
+  if(configuration.length!==1||configuration[0].type!=='service')
+   fail('actual trusted Consumer Configuration binding drift');
+  expected.set('CONFIGURATION',{service:'configuration-worker',entrypoint:'ConfigurationEntrypoint'});
+ }
  if(!Array.isArray(b)||services.length!==expected.size||
     new Set(services.map(v=>v.name)).size!==expected.size||
     services.some(v=>{
