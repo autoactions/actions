@@ -311,37 +311,24 @@ fs.writeFileSync(destination, Buffer.concat([
             self.assertEqual((next_profile / "Default/IndexedDB/marker").read_bytes(),
                              b"synthetic-indexeddb")
 
-    def test_master_key_input_migration_validation(self):
-        same = self.key_value.upper()
-        cases = (
-            ({cache.KEY_ENV: self.key_value}, self.key_value),
-            ({cache.KEY_ENV: self.key_value, cache.LEGACY_KEY_ENV: same}, self.key_value),
-        )
-        for values, expected in cases:
-            with self.subTest(values=tuple(values)), patch.dict(os.environ, values, clear=True):
-                self.assertEqual(cache.key(), expected)
+    def test_master_key_input_validation(self):
+        for value in (self.key_value, self.key_value.upper()):
+            with self.subTest(), patch.dict(os.environ, {cache.KEY_ENV: value}, clear=True):
+                self.assertEqual(cache.key(), self.key_value)
                 self.assertNotIn(cache.KEY_ENV, os.environ)
-                self.assertNotIn(cache.LEGACY_KEY_ENV, os.environ)
-        invalid = (
-            {},
-            {cache.KEY_ENV: "not-a-key"},
-            {cache.KEY_ENV: self.key_value, cache.LEGACY_KEY_ENV: "43" * 32},
-        )
-        for values in invalid:
-            with self.subTest(values=tuple(values)), patch.dict(os.environ, values, clear=True):
+        for values in ({}, {cache.KEY_ENV: "not-a-key"}):
+            with self.subTest(), patch.dict(os.environ, values, clear=True):
                 with self.assertRaises(ValueError):
                     cache.key()
                 self.assertNotIn(cache.KEY_ENV, os.environ)
-                self.assertNotIn(cache.LEGACY_KEY_ENV, os.environ)
 
-    def test_invalid_migration_input_disables_cache_without_blocking_session(self):
+    def test_invalid_key_disables_cache_without_blocking_session(self):
         output = self.root / "output"
         env = {"RUNNER_TEMP": str(self.root), "GITHUB_OUTPUT": str(output),
                "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
                "GITHUB_WORKFLOW": "ubuntu", "GITHUB_REPOSITORY": "autoactions/actions",
                "ATTEMPT_ID": "fixture", "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1",
-               "SESSION_TAILSCALE_HOSTNAME": "session-ubuntu",
-               cache.KEY_ENV: self.key_value, cache.LEGACY_KEY_ENV: "43" * 32}
+               "SESSION_TAILSCALE_HOSTNAME": "session-ubuntu", cache.KEY_ENV: "invalid"}
         with patch.dict(os.environ, env):
             cache.session_cache("prepare")
         self.assertIn("enabled=0", output.read_text())
@@ -350,20 +337,16 @@ fs.writeFileSync(destination, Buffer.concat([
     def test_key_is_only_forwarded_to_crypto_not_compression(self):
         source, destination = self.root / "input", self.root / "output"
         source.write_bytes(b"test")
-        with patch.dict(os.environ, {cache.KEY_ENV: self.key_value,
-                                     cache.LEGACY_KEY_ENV: self.key_value}):
+        with patch.dict(os.environ, {cache.KEY_ENV: self.key_value}):
             with patch.object(cache.subprocess, "run") as run:
                 cache.crypto("seal", source, destination, self.scope, "123-1")
                 crypto_env = run.call_args.kwargs["env"]
                 self.assertEqual(crypto_env[cache.KEY_ENV], self.key_value)
-                self.assertNotIn(cache.LEGACY_KEY_ENV, crypto_env)
             os.environ[cache.KEY_ENV] = self.key_value
-            os.environ[cache.LEGACY_KEY_ENV] = self.key_value
             with patch.object(cache.subprocess, "run") as run:
                 cache.zstd(source, destination)
                 compression_env = run.call_args.kwargs["env"]
                 self.assertNotIn(cache.KEY_ENV, compression_env)
-                self.assertNotIn(cache.LEGACY_KEY_ENV, compression_env)
 
     def test_hkdf_derivation_separates_purpose_and_namespace(self):
         module = cache.CRYPTO.resolve().as_uri()
@@ -377,13 +360,13 @@ fs.writeFileSync(destination, Buffer.concat([
             ["node", "--input-type=module", "-e", script], text=True))
         self.assertEqual(len(set(values)), 3)
 
-    def test_fixed_workflow_uses_new_key_and_legacy_cache_fallback(self):
-        workflow = (Path(__file__).resolve().parents[1] / ".github" / "workflows" / "ubuntu.yml").read_text()
-        self.assertEqual(workflow.count(
-            "SESSION_CACHE_KEY: ${{ secrets.SESSION_CACHE_KEY || secrets.SESSION_BROWSER_CACHE_KEY }}"), 3)
-        self.assertEqual(workflow.count(
-            "SESSION_BROWSER_CACHE_KEY_LEGACY: ${{ secrets.SESSION_BROWSER_CACHE_KEY }}"), 3)
-        self.assertNotIn("SESSION_BROWSER_CACHE_KEY: ${{ secrets.SESSION_BROWSER_CACHE_KEY }}", workflow)
+    def test_profile_consumers_use_single_key_and_preserve_archive_format_fallback(self):
+        workflows = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+        for name, count in (("ubuntu.yml", 3), ("notion-backup.yml", 2)):
+            workflow = (workflows / name).read_text()
+            self.assertEqual(workflow.count("SESSION_CACHE_KEY: ${{ secrets.SESSION_CACHE_KEY }}"), count)
+            self.assertNotIn("SESSION_BROWSER_CACHE_KEY", workflow)
+        workflow = (workflows / "ubuntu.yml").read_text()
         self.assertLess(workflow.index("${{ steps.browser_cache.outputs.prefix }}"),
                         workflow.index("${{ steps.browser_cache.outputs.legacy_prefix }}"))
 

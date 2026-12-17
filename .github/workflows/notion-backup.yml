@@ -71,8 +71,7 @@ jobs:
         id: profile
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
-          SESSION_CACHE_KEY: ${{ secrets.SESSION_CACHE_KEY || secrets.SESSION_BROWSER_CACHE_KEY }}
-          SESSION_BROWSER_CACHE_KEY_LEGACY: ${{ secrets.SESSION_BROWSER_CACHE_KEY }}
+          SESSION_CACHE_KEY: ${{ secrets.SESSION_CACHE_KEY }}
         run: python3 .github/scripts/notion_backup.py prepare
 
       - name: Restore the last normally saved encrypted Profile
@@ -87,8 +86,7 @@ jobs:
       - name: Authenticate a disposable private Profile copy
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
-          SESSION_CACHE_KEY: ${{ secrets.SESSION_CACHE_KEY || secrets.SESSION_BROWSER_CACHE_KEY }}
-          SESSION_BROWSER_CACHE_KEY_LEGACY: ${{ secrets.SESSION_BROWSER_CACHE_KEY }}
+          SESSION_CACHE_KEY: ${{ secrets.SESSION_CACHE_KEY }}
         run: python3 .github/scripts/notion_backup.py restore
 
       - name: Download and verify official Notion archives

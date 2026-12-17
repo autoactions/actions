@@ -110,15 +110,6 @@ def prepare():
                             "auth_cache_key_unavailable", "确认仓库现有 SESSION_CACHE_KEY 已配置后重试"))
         output("cache_ready", "false")
         return
-    legacy = os.environ.get("PI_AGENT_CACHE_KEY_LEGACY", "")
-    if legacy and (
-        not KEY_PATTERN.fullmatch(legacy) or
-        bytes.fromhex(legacy) != bytes.fromhex(key)
-    ):
-        write_result(result("failed", "validate", "主缓存密钥与兼容密钥不一致，未读取或覆盖已有认证缓存。",
-                            "auth_cache_key_mismatch", "核对 SESSION_CACHE_KEY 与 SESSION_BROWSER_CACHE_KEY 后重试"))
-        output("cache_ready", "false")
-        return
     if not RUN_PATTERN.fullmatch(run_id) or not re.fullmatch(r"[0-9]{1,10}", attempt):
         write_result(result("failed", "validate", "无法确认 GitHub Run 身份，未启动 Agent。",
                             "run_identity_invalid", "重新运行任务"))

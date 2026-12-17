@@ -43,7 +43,6 @@ class PiAgentTaskTests(unittest.TestCase):
             "PI_AGENT_UID": str(os.getuid()),
             "PI_AGENT_SANDBOX_OUTCOME": "success",
             "PI_AGENT_CACHE_KEY": self.key,
-            "PI_AGENT_CACHE_KEY_LEGACY": self.key,
             "PI_AGENT_CACHE_GENERATION": self.generation,
             "PI_AGENT_STEP_OUTCOME": "success",
             "GITHUB_RUN_ID": "123456",
@@ -124,11 +123,6 @@ class PiAgentTaskTests(unittest.TestCase):
         self.assertIn("cache_ready=false", self.output_file.read_text(encoding="utf-8"))
         self.assertEqual(self.read_result()["status"], "failed")
         self.assertEqual(self.read_result()["reason"], "auth_cache_key_unavailable")
-
-    def test_prepare_rejects_mismatched_legacy_encryption_key(self):
-        self.prepare(PI_AGENT_CACHE_KEY_LEGACY="11" * 32)
-        self.assertEqual(self.read_result()["status"], "failed")
-        self.assertEqual(self.read_result()["reason"], "auth_cache_key_mismatch")
 
     def test_prepare_fails_when_isolated_user_setup_failed(self):
         self.prepare(PI_AGENT_SANDBOX_OUTCOME="failure")
@@ -261,7 +255,8 @@ class PiAgentWorkflowContractTests(unittest.TestCase):
         self.assertIn("contents: read", workflow)
         self.assertIn("id-token: write", workflow)
         self.assertIn("queue: max", workflow)
-        self.assertIn("PI_AGENT_CACHE_KEY_LEGACY", workflow)
+        self.assertEqual(workflow.count("PI_AGENT_CACHE_KEY: ${{ secrets.SESSION_CACHE_KEY }}"), 3)
+        self.assertNotIn("SESSION_BROWSER_CACHE_KEY", workflow)
         self.assertIn("PI_AGENT_BOOTSTRAP_AUTH", workflow)
         self.assertIn("PI_AUTH_JSON", workflow)
         self.assertIn('PI_MODEL: ${{ vars.PI_MODEL }}', workflow)

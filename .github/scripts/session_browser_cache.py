@@ -14,7 +14,6 @@ import tarfile
 import tempfile
 
 KEY_ENV = "SESSION_CACHE_KEY"
-LEGACY_KEY_ENV = "SESSION_BROWSER_CACHE_KEY_LEGACY"
 CRYPTO = Path(__file__).with_name("session-browser-cache-crypto.mjs")
 
 
@@ -45,14 +44,8 @@ def private_directory(path):
 
 def key():
     value = os.environ.pop(KEY_ENV, "")
-    legacy = os.environ.pop(LEGACY_KEY_ENV, "")
     if len(value) != 64 or any(c not in "0123456789abcdefABCDEF" for c in value):
         raise ValueError("browser cache key unavailable")
-    if legacy:
-        if len(legacy) != 64 or any(c not in "0123456789abcdefABCDEF" for c in legacy):
-            raise ValueError("browser cache key unavailable")
-        if bytes.fromhex(value) != bytes.fromhex(legacy):
-            raise ValueError("browser cache key mismatch")
     return value.lower()
 
 
@@ -66,7 +59,7 @@ def crypto(mode, source, destination, scope, generation="", key_material=None):
 
 def zstd(source, destination, decompress=False):
     child_env = {k: v for k, v in os.environ.items()
-                 if k not in (KEY_ENV, LEGACY_KEY_ENV)}
+                 if k != KEY_ENV}
     args = ["zstd", "-q", "-d" if decompress else "-3",
             str(source), "-o", str(destination)]
     subprocess.run(args, env=child_env, check=True)

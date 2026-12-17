@@ -74,8 +74,7 @@ jobs:
         shell: bash
         env:
           PI_AGENT_TASK: ${{ inputs.task }}
-          PI_AGENT_CACHE_KEY: ${{ secrets.SESSION_CACHE_KEY || secrets.SESSION_BROWSER_CACHE_KEY }}
-          PI_AGENT_CACHE_KEY_LEGACY: ${{ secrets.SESSION_BROWSER_CACHE_KEY }}
+          PI_AGENT_CACHE_KEY: ${{ secrets.SESSION_CACHE_KEY }}
           PI_AGENT_SANDBOX_OUTCOME: ${{ steps.sandbox.outcome }}
           PI_AGENT_UID: ${{ steps.sandbox.outputs.agent_uid }}
           PI_AGENT_AUTH_CACHE_FILE: /tmp/pi-agent-auth/auth.enc
@@ -128,7 +127,7 @@ jobs:
         if: steps.prepare.outputs.cache_ready == 'true' && steps.sandbox.outcome == 'success' && steps.auth_cache_restore.outcome == 'success' && steps.install_pi.outcome == 'success'
         shell: bash
         env:
-          PI_AGENT_CACHE_KEY: ${{ secrets.SESSION_CACHE_KEY || secrets.SESSION_BROWSER_CACHE_KEY }}
+          PI_AGENT_CACHE_KEY: ${{ secrets.SESSION_CACHE_KEY }}
           PI_AGENT_BOOTSTRAP_AUTH: ${{ secrets.PI_AUTH_JSON }}
           PI_AGENT_TASK: ${{ inputs.task }}
           PI_MODEL: ${{ vars.PI_MODEL }}
@@ -165,7 +164,7 @@ jobs:
           PI_AGENT_AUTH_CACHE_FILE: /tmp/pi-agent-auth/auth.enc
           PI_AGENT_UID: ${{ steps.sandbox.outputs.agent_uid }}
           PI_AGENT_STEP_OUTCOME: ${{ steps.agent.outcome }}
-          PI_AGENT_CACHE_KEY: ${{ secrets.SESSION_CACHE_KEY || secrets.SESSION_BROWSER_CACHE_KEY }}
+          PI_AGENT_CACHE_KEY: ${{ secrets.SESSION_CACHE_KEY }}
           PI_AGENT_CACHE_GENERATION: ${{ format('{0}-{1}', github.run_id, github.run_attempt) }}
         run: |
           sudo -n pkill -KILL -u pi-agent 2>/dev/null || true
