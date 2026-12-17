@@ -251,10 +251,10 @@ or failed save preserves the previous successful snapshot.
 Independent Chrome Session always uses a disposable /config, never the Ubuntu
 Profile. It can coexist with Ubuntu and occupies one of the existing four slots.
 
-The fixed Ubuntu Profile Cache uses the existing repository Secret `SESSION_BROWSER_CACHE_KEY`
-as its Session encryption master key. Workflows pass it to the unchanged runtime
-variable `SESSION_CACHE_KEY`. Configure the existing key material on the actual
-execution repository; do not regenerate the key for a name change.
+The fixed Ubuntu Profile Cache and Pi Agent encrypted OAuth cache use the repository
+Secret `SESSION_CACHE_KEY` as their encryption master key. Ubuntu, Notion Backup and
+Pi Agent receive this same Runner-level key under their existing runtime variable
+names. It is separate from each Worker’s Cloudflare runtime configuration.
 The encrypted Profile format derives a browser-specific AES-256-GCM key with
 HKDF-SHA256. New `aead2` entries are restored first, with `aead1` entries as a
 read-and-migrate fallback after a verified normal close. Missing or invalid
