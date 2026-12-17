@@ -90,7 +90,7 @@ jobs:
         continue-on-error: true
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
-          SESSION_CACHE_KEY: ${{ secrets.SESSION_CACHE_KEY }}
+          SESSION_CACHE_KEY: ${{ secrets.SESSION_BROWSER_CACHE_KEY }}
         run: python3 .github/scripts/session_browser_cache.py prepare
       - name: Restore encrypted browser Cache
         id: browser_cache_download
@@ -109,7 +109,7 @@ jobs:
         continue-on-error: true
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
-          SESSION_CACHE_KEY: ${{ secrets.SESSION_CACHE_KEY }}
+          SESSION_CACHE_KEY: ${{ secrets.SESSION_BROWSER_CACHE_KEY }}
           CACHE_RESTORE_OUTCOME: ${{ steps.browser_cache_download.outcome }}
         run: python3 .github/scripts/session_browser_cache.py restore
       - name: Join private Tailnet (ephemeral OIDC identity)
@@ -199,7 +199,7 @@ jobs:
         timeout-minutes: 1
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
-          SESSION_CACHE_KEY: ${{ secrets.SESSION_CACHE_KEY }}
+          SESSION_CACHE_KEY: ${{ secrets.SESSION_BROWSER_CACHE_KEY }}
         run: python3 .github/scripts/session_browser_cache.py save
       - name: Save encrypted browser Cache
         if: ${{ success() && steps.browser_cache_seal.outputs.saved == '1' }}

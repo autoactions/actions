@@ -167,7 +167,7 @@ a different format or view. No private Notion export endpoint or API token
 is used.
 
 Set `SECRET_NOTION_BACKUP_PASSWORD` as a Secret on the Workflow Worker to a strong independently
-retained recovery password. Reuse `SESSION_CACHE_KEY` and the existing Repository Secret `RCLONE_CONFIG` (shared by other consumers, retained in GitHub). The Task reads its reviewed configuration once after Claim, uses a private temporary file, and cleans it up after execution. The Action declaration changes its reviewed digest: the compatible Worker and valid configuration must be ready before coordinating Actions main and republishing the approved Plan. Retain the existing production configuration until the cutover is verified and retirement authorized. The browser receives neither the
+retained recovery password. Reuse `SESSION_BROWSER_CACHE_KEY` and the existing Repository Secret `RCLONE_CONFIG` (shared by other consumers, retained in GitHub). The Task reads its reviewed configuration once after Claim, uses a private temporary file, and cleans it up after execution. The Action declaration changes its reviewed digest: the compatible Worker and valid configuration must be ready before coordinating Actions main and republishing the approved Plan. Retain the existing production configuration until the cutover is verified and retirement authorized. The browser receives neither the
 backup password nor rclone credentials. After Chrome closes, the original
 native ZIPs, manifest and offline reading instructions are packaged as a
 standard TAR and encrypted using GPG symmetric AES256. Decrypt and compare
@@ -251,10 +251,10 @@ or failed save preserves the previous successful snapshot.
 Independent Chrome Session always uses a disposable /config, never the Ubuntu
 Profile. It can coexist with Ubuntu and occupies one of the existing four slots.
 
-The fixed Ubuntu Profile Cache uses the repository Secret `SESSION_CACHE_KEY`
-as its Session encryption master key. Configure the existing key material on the
-actual execution repository before switching consumers; do not regenerate the
-key for a name change.
+The fixed Ubuntu Profile Cache uses the existing repository Secret `SESSION_BROWSER_CACHE_KEY`
+as its Session encryption master key. Workflows pass it to the unchanged runtime
+variable `SESSION_CACHE_KEY`. Configure the existing key material on the actual
+execution repository; do not regenerate the key for a name change.
 The encrypted Profile format derives a browser-specific AES-256-GCM key with
 HKDF-SHA256. New `aead2` entries are restored first, with `aead1` entries as a
 read-and-migrate fallback after a verified normal close. Missing or invalid
