@@ -17,9 +17,14 @@ def markdown_image(alt: str, url: str) -> str:
     return f"![{label}]({markdown_destination(url)})"
 
 
-def render_block_tree(tree: dict) -> dict:
+class IncompleteBlockTree(Exception):
+    """A block referenced by the rendered body was not returned by the source."""
+
+
+def render_block_tree(tree: dict, *, require_complete=False) -> dict:
     ctx = {
         "tree": tree,
+        "requireComplete": require_complete,
         "images": [],
         "diagrams": [],
         "unsupportedBlocks": [],
@@ -55,10 +60,17 @@ def _is_tight_pair(prev_type: str, next_type: str) -> bool:
     return a == b and a == "list"
 
 
+def _get_block(bid, ctx):
+    block = ctx["tree"]["map"].get(bid)
+    if block is None and ctx["requireComplete"]:
+        raise IncompleteBlockTree
+    return block
+
+
 def _render_sequence(ids, depth, ctx) -> str:
     parts = []
     for bid in ids:
-        block = ctx["tree"]["map"].get(bid)
+        block = _get_block(bid, ctx)
         t = block["type"] if block else "unknown"
         md = _render_block(bid, depth, ctx)
         if md and md.strip():
@@ -78,7 +90,7 @@ def _render_block(bid, depth, ctx) -> str:
     if bid in ctx["seen"]:
         return ""
     ctx["seen"].add(bid)
-    block = ctx["tree"]["map"].get(bid)
+    block = _get_block(bid, ctx)
     if not block:
         return ""
     t = block["type"]
@@ -150,7 +162,7 @@ def _render_list_item(block, depth, ctx) -> str:
         marker = "-"
     lines = [f"{indent}{marker} {render_inline(block.get('text'))}".rstrip()]
     for child_id in block.get("children") or []:
-        child = ctx["tree"]["map"].get(child_id)
+        child = _get_block(child_id, ctx)
         if not child:
             continue
         if _is_list(child["type"]):

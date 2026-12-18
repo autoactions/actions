@@ -139,7 +139,7 @@ def build_block_tree(client_vars_data, obj_token, palette) -> dict:
 
     order = []
     if root_id and tree_map.get(root_id, {}).get("children"):
-        order = [i for i in tree_map[root_id]["children"] if i in tree_map]
+        order = list(tree_map[root_id]["children"])
         in_order = set(order)
         for bid in sequence or list(tree_map.keys()):
             if bid not in in_order and bid in tree_map and tree_map[bid]["parentId"] == root_id:

@@ -1,6 +1,8 @@
 """Synthetic Feishu exporter tests; no real document, login, or network."""
+from contextlib import redirect_stderr
 import json
-from io import BytesIO
+import os
+from io import BytesIO, StringIO
 from pathlib import Path
 import sys
 import shutil
@@ -17,6 +19,7 @@ import zipfile
 
 SCRIPTS = Path(__file__).resolve().parents[1] / ".github/scripts"
 sys.path.insert(0, str(SCRIPTS))
+import artifact_task
 from feishu_export import exporter
 from feishu_export.client_vars import FETCH_CLIENT_VARS_FROM_PAGE_JS
 from feishu_export.convert.fs_doc_adapter import adapt_fs_doc_payload
@@ -140,6 +143,154 @@ class FeishuExportTests(unittest.TestCase):
                             exporter.export_document(FakePage(data),
                                 "https://tenant.feishu.cn/docx/abcdefgh1234", target)
                         self.assertFalse((target/"archive.zip").exists())
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js for actual page JavaScript")
+    def test_completed_pagination_still_requires_explicit_root_and_nested_body(self):
+        initial = _data()["data"]
+        blocks = initial["block_map"]
+        blocks["root"]["children"] = ["heading", "paragraph", "missing-root"]
+        blocks["paragraph"]["data"]["children"] = {"body": ["missing-nested"]}
+        first = {"code": 0, "data": {**initial, "has_more": True, "cursor": "next"}}
+        extra = {
+            "missing-root": {"data": {"type": "text", "text": _text("Recovered root body")},
+                             "parent_id": "root"},
+            "missing-nested": {"data": {"type": "text", "text": _text("Recovered nested body")},
+                               "parent_id": "paragraph"},
+        }
+        for missing in ("missing-root", "missing-nested", None):
+            with self.subTest(missing=missing):
+                last = {"code": 0, "data": {"has_more": False,
+                         "block_map": {k: v for k, v in extra.items() if k != missing}}}
+                script = (
+                    'global.location={href:"https://tenant.feishu.cn/docx/abcdefgh1234"};'
+                    'global.document={title:"Fixture"};'
+                    f'let first={json.dumps(first)}, next={json.dumps(last)}, calls=0;'
+                    'global.fetch=async()=>({ok:true,json:async()=>++calls===1?first:next});'
+                    f'({FETCH_CLIENT_VARS_FROM_PAGE_JS})().then(r=>console.log(JSON.stringify(r)));'
+                )
+                run = subprocess.run(["node", "-"], input=script, encoding="utf-8",
+                                     capture_output=True, check=True, timeout=10)
+                data = json.loads(run.stdout)
+                self.assertIs(data["paginationComplete"], True)
+                target = self.root / (missing or "complete")
+                archive = target / "archive.zip"
+                with patch.object(exporter, "extract_page_palette", return_value={}):
+                    if missing:
+                        with self.assertRaisesRegex(exporter.FeishuExportError, "DOCUMENT_INCOMPLETE"):
+                            exporter.export_document(FakePage(data),
+                                                     "https://tenant.feishu.cn/docx/abcdefgh1234", target)
+                        self.assertFalse(archive.exists())
+                        self.assertFalse((target / "document.md").exists())
+                    else:
+                        exporter.export_document(FakePage(data),
+                                                 "https://tenant.feishu.cn/docx/abcdefgh1234", target)
+                        with zipfile.ZipFile(archive) as package:
+                            body = package.read("document.md").decode()
+                        self.assertIn("Recovered root body", body)
+                        self.assertIn("Recovered nested body", body)
+
+    def test_structure_timeout_is_not_an_access_error(self):
+        url = "https://tenant.feishu.cn/docx/abcdefgh1234"
+        for abort, code in [("timeout", "DOCUMENT_STRUCTURE_TIMEOUT"),
+                            ("need-login", "AUTH_REQUIRED"),
+                            ("unavailable", "DOCUMENT_UNAVAILABLE")]:
+            with self.subTest(abort=abort):
+                target = self.root / abort
+                with self.assertRaisesRegex(exporter.FeishuExportError, "^" + code + "$"):
+                    exporter.export_document(FakePage({"ok": False, "abort": abort,
+                                                       "message": "synthetic private page detail"}),
+                                             url, target)
+                self.assertFalse((target / "archive.zip").exists())
+
+    def test_body_check_preserves_non_body_children_and_parent_order(self):
+        data = _data()
+        blocks = data["data"]["block_map"]
+        for name in ("heading", "file", "sheet", "board"):
+            if name not in blocks:
+                blocks["root"]["children"].append(name)
+                blocks[name] = {"data": {"type": name}, "parent_id": "root"}
+            blocks[name]["children"] = ["unfetched-metadata-child"]
+        blocks["root"]["children"].extend(("quote", "list"))
+        blocks["quote"] = {
+            "data": {"type": "quote", "text": _text("Quote as inline text")},
+            "children": ["unused-quote-child"],
+        }
+        blocks["list"] = {
+            "data": {"type": "bullet", "text": _text("List item")},
+            "children": ["missing-list-text"],
+        }
+        blocks["appended"] = {"data": {"type": "text", "text": _text("Parent-only inserted body")},
+                              "parent_id": "root"}
+        data["data"]["block_sequence"].append("appended")
+        url = "https://tenant.feishu.cn/docx/abcdefgh1234"
+        with patch.object(exporter, "extract_page_palette", return_value={}):
+            with self.assertRaisesRegex(exporter.FeishuExportError, "DOCUMENT_INCOMPLETE"):
+                exporter.export_document(FakePage(data), url, self.root / "missing-list")
+            self.assertFalse((self.root / "missing-list" / "archive.zip").exists())
+            blocks["missing-list-text"] = {"data": {"type": "text", "text": _text("Nested item")}}
+            result = exporter.export_document(FakePage(data), url, self.root / "complete")
+        with zipfile.ZipFile(result["package"]["path"]) as package:
+            body = package.read("document.md").decode()
+        self.assertIn("> Quote as inline text", body)
+        self.assertIn("Nested item", body)
+        self.assertTrue(body.endswith("Parent-only inserted body\n"))
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js for actual page JavaScript")
+    def test_browser_structure_timer_reaches_the_distinct_failure(self):
+        class SlowStructurePage(FakePage):
+            def evaluate(self, expression):
+                script = (
+                    'global.location={href:"https://tenant.feishu.cn/docx/abcdefgh1234"};'
+                    'global.document={title:"Fixture"};'
+                    'global.fetch=()=>new Promise(()=>{});'
+                    'const realTimer=setTimeout;'
+                    'global.setTimeout=(fn,ms)=>realTimer(fn,ms===180000?15:ms);'
+                    f'({expression})().then(r=>console.log(JSON.stringify(r)));'
+                )
+                run = subprocess.run(["node", "-"], input=script, encoding="utf-8",
+                                     capture_output=True, check=True, timeout=5)
+                return json.loads(run.stdout)
+
+        target = self.root / "timer"
+        with self.assertRaisesRegex(exporter.FeishuExportError, "DOCUMENT_STRUCTURE_TIMEOUT"):
+            exporter.export_document(SlowStructurePage(None),
+                                     "https://tenant.feishu.cn/docx/abcdefgh1234", target)
+        self.assertFalse((target / "archive.zip").exists())
+
+    def test_producer_for_both_task_modes_fails_with_no_artifact(self):
+        missing = _data()
+        missing["data"]["block_map"]["root"]["children"].append("not-returned")
+        url = "https://tenant.feishu.cn/docx/abcdefgh1234"
+        for mode in ("direct", "handoff"):
+            for page_data, reason in ((missing, "DOCUMENT_INCOMPLETE"),
+                                      ({"ok": False, "abort": "timeout"}, "DOCUMENT_STRUCTURE_TIMEOUT")):
+                with self.subTest(mode=mode, reason=reason):
+                    base = self.root / mode / reason
+                    base.mkdir(parents=True)
+                    root = base / "output"
+                    root.mkdir()
+                    request = base / "request.json"
+                    request.write_text(json.dumps({"source_url": url, "destination_dir": "test/export"}))
+                    runtime = base / "report.json"
+                    argv = ["artifact_task.py", "produce", "feishu-export", str(request), str(root)]
+                    with patch("playwright.sync_api.sync_playwright") as start, \
+                         patch.object(exporter, "extract_page_palette", return_value={}), \
+                         patch.dict(os.environ, {"TASK_RESULT_FILE": str(runtime),
+                                                 "ARTIFACT_OUTPUT_MODE": mode}), \
+                         patch.object(sys, "argv", argv), redirect_stderr(StringIO()) as stderr:
+                        browser = start.return_value.__enter__.return_value.chromium.launch.return_value
+                        browser.new_context.return_value.new_page.return_value = FakePage(page_data)
+                        artifact_task.report.initialize(runtime)
+                        self.assertEqual(artifact_task.main(), 2)
+                    browser.new_context.return_value.close.assert_called_once()
+                    browser.close.assert_called_once()
+                    self.assertEqual(stderr.getvalue(), "ARTIFACT_TASK_FAILED:" + reason + "\n")
+                    report = json.loads(runtime.read_text())
+                    self.assertEqual((report["status"], report["stage"], report["reason"]),
+                                     ("failed", "produce", reason))
+                    self.assertEqual(report["artifact_count"], 0)
+                    self.assertFalse(list(root.rglob("*.zip")))
+                    self.assertFalse(list(root.rglob("document.md")))
 
     def test_partial_pagination_never_packages_document(self):
         for index, change in enumerate([

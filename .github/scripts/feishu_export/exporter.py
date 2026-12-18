@@ -16,7 +16,7 @@ from feishu_export.client_vars import evaluate_client_vars, media_download_urls
 from feishu_export.convert.adapter import build_block_tree
 from feishu_export.convert.diagram import apply_diagram_svgs
 from feishu_export.convert.fs_doc_adapter import adapt_fs_doc_payload
-from feishu_export.convert.markdown import render_block_tree
+from feishu_export.convert.markdown import IncompleteBlockTree, render_block_tree
 from feishu_export.convert.palette import empty_palette, extract_page_palette
 
 MAX_ASSET_BYTES = 64 * 1024 * 1024
@@ -195,6 +195,8 @@ def export_document(page, source_url, output_dir, *, zip_path=None, deadline=Non
 
     if not isinstance(data, dict) or data.get("abort") == "need-login":
         raise FeishuExportError("AUTH_REQUIRED")
+    if data.get("abort") == "timeout":
+        raise FeishuExportError("DOCUMENT_STRUCTURE_TIMEOUT")
     source_data = data.get("data") or {}
     if not data.get("ok") or not isinstance(source_data.get("block_map"), dict):
         raise FeishuExportError("DOCUMENT_UNAVAILABLE")
@@ -205,7 +207,9 @@ def export_document(page, source_url, output_dir, *, zip_path=None, deadline=Non
     try:
         palette = extract_page_palette(page)
         tree = build_block_tree(source_data, obj_token, palette)
-        rendered = render_block_tree(tree)
+        rendered = render_block_tree(tree, require_complete=True)
+    except IncompleteBlockTree:
+        raise FeishuExportError("DOCUMENT_INCOMPLETE") from None
     except Exception:
         raise FeishuExportError("DOCUMENT_UNVERIFIED") from None
     title = str(title or "").strip()

@@ -93,7 +93,10 @@ payloads can be passed to `exporter.export_signed_payload` with already-fetched
 image and board bytes; that data-only path converts and packages them without
 login or network access. The private Skill still owns signed-source fetching,
 authentication, and media retrieval. Query strings are omitted from archive
-source metadata.
+source metadata. Native Feishu export rejects incomplete pagination or a
+missing referenced body block as `DOCUMENT_INCOMPLETE` without creating a ZIP.
+A timeout while fetching the document structure is reported separately as
+`DOCUMENT_STRUCTURE_TIMEOUT`; navigation and access errors are unchanged.
 `artifact_upload.py` uses the existing Session
 rclone configuration; identical remote content is skipped, different content
 is a conflict, and every new upload is read back and checked. For Koofr, the
