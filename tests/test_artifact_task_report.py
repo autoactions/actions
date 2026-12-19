@@ -435,21 +435,16 @@ class ArtifactTaskReportTests(unittest.TestCase):
                             for name in value["verified_files"]))
         self.assertLess(self.path.stat().st_size, 3500)
 
-    def test_output_contract_is_identical_and_closed_for_all_artifact_tasks(self):
-        schemas = []
-        for kind in ("media-download", "feishu-export", "web-screenshot"):
-            source = (ROOT / ".github/workflows" / (kind + ".yml")).read_text()
-            line = next(line for line in source.splitlines()
-                        if line.startswith("  WORKFLOW_ACTION_OUTPUT_SCHEMA: "))
-            schemas.append(json.loads(line.split(": ", 1)[1].strip("'")))
-            self.assertIn("WORKFLOW_ACTION_OUTPUT_KIND: structured", source)
-            self.assertEqual(
-                source.count("TASK_RESULT_FILE: ${{ runner.temp }}/artifact-task-result.json"), 3
-            )
-            self.assertIn("python3 .github/scripts/github_action.py result", source)
-        self.assertEqual(schemas[0], schemas[1])
-        self.assertEqual(schemas[1], schemas[2])
-        schema = schemas[0]
+    def test_media_download_output_contract_is_closed(self):
+        source = (ROOT / ".github/workflows/media-download.yml").read_text()
+        line = next(line for line in source.splitlines()
+                    if line.startswith("  WORKFLOW_ACTION_OUTPUT_SCHEMA: "))
+        schema = json.loads(line.split(": ", 1)[1].strip("'"))
+        self.assertIn("WORKFLOW_ACTION_OUTPUT_KIND: structured", source)
+        self.assertEqual(
+            source.count("TASK_RESULT_FILE: ${{ runner.temp }}/artifact-task-result.json"), 3
+        )
+        self.assertIn("python3 .github/scripts/github_action.py result", source)
         self.assertFalse(schema["additionalProperties"])
         self.assertEqual(set(schema["required"]), set(report._default()))
         self.assertEqual(

@@ -20,10 +20,6 @@ class ArtifactTaskTests(unittest.TestCase):
 
     def test_public_input_and_options(self):
         self.assertFalse(task.validate("media-download", self.request)["subtitles"])
-        self.assertTrue(task.validate("web-screenshot", self.request)["full_page"])
-        self.assertFalse(task.validate("web-screenshot", {**self.request, "full_page": "false"})["full_page"])
-        self.assertEqual(task.validate("feishu-export", {**self.request, "source_url":
-                         "https://example.feishu.cn/wiki/abcdefgh"})["destination_dir"], "test/one")
         for change in ({"source_url": "http://example.com/a"},
                        {"source_url": "https://example.com/a?token=x"},
                        {"source_url": "https://127.0.0.1/a"},
@@ -32,17 +28,24 @@ class ArtifactTaskTests(unittest.TestCase):
                        {"subtitles": 1}, {"subtitles": "yes"}):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 task.validate("media-download", {**self.request, **change})
-        with self.assertRaises(ValueError):
-            task.validate("feishu-export", self.request)
+        for retired in ("web-screenshot", "feishu-export"):
+            with self.subTest(retired=retired), self.assertRaisesRegex(ValueError, "INPUT_INVALID"):
+                task.validate(retired, self.request)
+
+    def test_retired_workflows_are_no_longer_registered_sources(self):
+        workflows = ROOT / ".github/workflows"
+        for name in ["web-screenshot", "web-screenshot-file", "feishu-export",
+                     "feishu-export-file", "notion-backup", "file-archive"]:
+            with self.subTest(name=name):
+                self.assertFalse((workflows / f"{name}.yml").exists())
+        self.assertTrue((workflows / "media-download.yml").exists())
 
     def test_safe_failure_codes_survive_shell_filter(self):
         script = (ROOT / ".github/scripts/artifact-task-runner.sh").read_text()
         pattern = re.search(r"grep -E '([^']+)'", script).group(1)
-        for error, code in [(task.FeishuExportError("ASSET_DOWNLOAD_FAILED"), "ASSET_DOWNLOAD_FAILED"),
-                            (task.FeishuExportError("ASSET_TOO_LARGE"), "ASSET_TOO_LARGE"),
-                            (task.TaskError("OUTPUT_CONFLICT"), "OUTPUT_CONFLICT"),
+        for error, code in [(task.TaskError("OUTPUT_CONFLICT"), "OUTPUT_CONFLICT"),
                             (ValueError("https://example.org/?token=private"), "TASK_FAILED")]:
-            with patch.object(sys, "argv", ["artifact_task.py","validate","feishu-export"]), \
+            with patch.object(sys, "argv", ["artifact_task.py","validate","media-download"]), \
                     patch.object(task,"read_event",side_effect=error), redirect_stderr(io.StringIO()) as output:
                 self.assertEqual(2, task.main())
             line = output.getvalue().strip()
@@ -64,17 +67,12 @@ class ArtifactTaskTests(unittest.TestCase):
         self.assertEqual(output.getvalue().strip(),
                          "ARTIFACT_TASK_FAILED:REMOTE_UNAVAILABLE")
 
-    def test_media_and_screenshot_reuse_modules(self):
+    def test_media_reuses_downloader(self):
         root = Path("/unused")
         request = task.validate("media-download", self.request)
         with patch.object(task, "download_media") as download:
             task.produce("media-download", request, root)
             download.assert_called_once_with(request["source_url"], "video", root, False)
-        request = task.validate("web-screenshot", self.request)
-        with patch.object(task, "capture_screenshot") as screenshot:
-            task.produce("web-screenshot", request, root)
-            screenshot.assert_called_once_with(request["source_url"], root / "screenshot.png", True)
-
     def test_upload_only_verified_members_and_approved_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -90,18 +88,8 @@ class ArtifactTaskTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 task.artifact_names("media-download", root)
 
-    def test_fixed_artifact_excludes_intermediates(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "document").mkdir()
-            (root / "archive.zip").write_bytes(b"zip")
-            self.assertEqual(task.artifact_names("feishu-export", root), ["archive.zip"])
-            (root / "screenshot.png").symlink_to(root / "archive.zip")
-            with self.assertRaises(ValueError):
-                task.artifact_names("web-screenshot", root)
-
     def test_workflows_use_claim_before_credentials_and_fixed_kind(self):
-        for kind in task.TASKS:
+        for kind in ("media-download",):
             yml = (ROOT / ".github/workflows" / (kind + ".yml")).read_text()
             self.assertIn('WORKFLOW_ACTION_PUBLIC: "true"', yml)
             self.assertIn('WORKFLOW_ACTION_TYPE: task', yml)

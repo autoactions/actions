@@ -44,7 +44,7 @@ test('one real workerd Service Binding exposes only retained Actions and zero re
   const client=await mf.getWorker('caller');
   const get=path=>client.fetch('https://caller.example/'+path);
   const list=(await(await get('?list=1')).json()).map(x=>x.action_id);
-  assert.deepEqual(list,['bark.send_notification','email.send']);
+  assert.deepEqual(list,['bark.send','email.send']);
   for(const action of list){
    const current=await(await get('?contract=1&action='+action)).json();
    assert.equal(current.deployment_id,version);
@@ -54,7 +54,7 @@ test('one real workerd Service Binding exposes only retained Actions and zero re
    assert.equal((await get('?receipt=1&action='+action)).status,403);
    assert.equal((await get('?binding=1&action='+action)).status,403);
   }
-  for(const legacy of ['dub.shorten_url','envshare.share_text','diagnostic.ping',
+  for(const legacy of ['bark.send_notification','dub.shorten_url','envshare.share_text','diagnostic.ping',
    'weixin.send_text','weixin.notify_download','weixin.legacy_send','litterbox.upload_file']){
    for(const operation of ['contract=1&','receipt=1&','binding=1&','']){
     const uri='?'+operation+'action='+legacy;
@@ -75,8 +75,8 @@ test('real workerd binding accepts flat Bark input and the historical envelope w
   const data=new TextEncoder().encode(JSON.stringify(notification));
   const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),
    b=>b.toString(16).padStart(2,'0')).join('');
-  const contract=await env.ACTIONS.getContract('bark.send_notification');
-  const result=await env.ACTIONS.execute('bark.send_notification',{
+  const contract=await env.ACTIONS.getContract('bark.send');
+  const result=await env.ACTIONS.execute('bark.send',{
    invocation_id:'${requestId}',deployment_id:contract.deployment_id,
    contract_digest:contract.contract_digest,input_digest:digest,
    ...(new URL(request.url).searchParams.has('legacy')?{notification}:notification)});

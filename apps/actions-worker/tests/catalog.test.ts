@@ -4,14 +4,14 @@ import {createActionDispatcher,ACTION_CATALOG} from '../src/dispatch.ts';
 
 const version='11111111-1111-4111-8111-111111111111';
 const actions=()=>createActionDispatcher({CF_VERSION_METADATA:{id:version}} as never);
-const reviewed=['bark.send_notification','email.send'];
+const reviewed=['bark.send','email.send'];
 
 test('private catalog exposes only the two retained exact contracts',async()=>{
  const dispatcher=actions();
  assert.deepEqual((await dispatcher.listActions()).map(x=>x.action_id),reviewed);
  assert.deepEqual(Object.keys(ACTION_CATALOG),reviewed);
  const pins={
-  'bark.send_notification':'fa46e6999531a309aeed2e3a3661332303c704932391d8973d03a4f574f00cc4',
+  'bark.send':'54d3b59d7c0cd3835d85074979280cbf279b1ddadac6222d8c50efe1e2b37510',
   'email.send':'38c74e3e58c6c96d7b01274c2d01a990ad9ad3bb1baf76188100250b496dbf4f',
  };
  for(const actionId of reviewed){
@@ -22,7 +22,7 @@ test('private catalog exposes only the two retained exact contracts',async()=>{
   assert.equal(result.manifest.entrypoint,'ActionsEntrypoint');
   assert.equal(result.contract_digest,pins[actionId as keyof typeof pins]);
   assert.deepEqual(await dispatcher.getContract(actionId,result.contract_digest),result);
-  for(const digest of ['0'.repeat(64),'invalid','']){
+  for(const digest of ['fa46e6999531a309aeed2e3a3661332303c704932391d8973d03a4f574f00cc4','0'.repeat(64),'invalid','']){
    await assert.rejects(()=>dispatcher.getContract(actionId,digest),/unknown_contract/);
   }
  }
@@ -36,7 +36,7 @@ test('all retired action names fail before any provider or secret access',async(
  const dispatcher=createActionDispatcher(env);
  const retired=['dub.shorten_url','envshare.share_text','diagnostic.ping',
   'weixin.send_text','weixin.notify_download','litterbox.upload_file',
-  'weixin.legacy_send','send_text','weixin.send_text.v2'];
+  'bark.send_notification','weixin.legacy_send','send_text','weixin.send_text.v2'];
  for(const actionId of retired){
   await assert.rejects(()=>dispatcher.getContract(actionId),/unknown_action/);
   await assert.rejects(()=>dispatcher.getContract(actionId,'09af0f808901af3077411d8b5843659188d5a42cd983a3b0efc6b3700adffc67'),/unknown_action/);
@@ -53,5 +53,5 @@ test('all utility receipt and binding methods are explicitly unsupported',async(
   await assert.rejects(()=>dispatcher.getReceipt(action,{}),/receipt_not_supported/);
   await assert.rejects(()=>dispatcher.getBinding(action,{}),/binding_not_supported/);
  }
- assert.equal((await dispatcher.execute('bark.send_notification',{}) as {status:string}).status,'rejected');
+ assert.equal((await dispatcher.execute('bark.send',{}) as {status:string}).status,'rejected');
 });

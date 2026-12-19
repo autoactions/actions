@@ -4,7 +4,7 @@ import {EMAIL_MANIFEST,sendEmail,type EmailEnv} from './email.ts';
 
 export type Env=EmailEnv;
 export const ACTION_CATALOG=Object.freeze({
- 'bark.send_notification':BARK_MANIFEST,
+ 'bark.send':BARK_MANIFEST,
  'email.send':EMAIL_MANIFEST,
 });
 type ActionId=keyof typeof ACTION_CATALOG;
