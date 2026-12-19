@@ -1,8 +1,6 @@
 """Synthetic Feishu exporter tests; no real document, login, or network."""
-from contextlib import redirect_stderr
 import json
-import os
-from io import BytesIO, StringIO
+from io import BytesIO
 from pathlib import Path
 import sys
 import shutil
@@ -19,7 +17,6 @@ import zipfile
 
 SCRIPTS = Path(__file__).resolve().parents[1] / ".github/scripts"
 sys.path.insert(0, str(SCRIPTS))
-import artifact_task
 from feishu_export import exporter
 from feishu_export.client_vars import FETCH_CLIENT_VARS_FROM_PAGE_JS
 from feishu_export.convert.fs_doc_adapter import adapt_fs_doc_payload
@@ -256,41 +253,6 @@ class FeishuExportTests(unittest.TestCase):
             exporter.export_document(SlowStructurePage(None),
                                      "https://tenant.feishu.cn/docx/abcdefgh1234", target)
         self.assertFalse((target / "archive.zip").exists())
-
-    def test_producer_for_both_task_modes_fails_with_no_artifact(self):
-        missing = _data()
-        missing["data"]["block_map"]["root"]["children"].append("not-returned")
-        url = "https://tenant.feishu.cn/docx/abcdefgh1234"
-        for mode in ("direct", "handoff"):
-            for page_data, reason in ((missing, "DOCUMENT_INCOMPLETE"),
-                                      ({"ok": False, "abort": "timeout"}, "DOCUMENT_STRUCTURE_TIMEOUT")):
-                with self.subTest(mode=mode, reason=reason):
-                    base = self.root / mode / reason
-                    base.mkdir(parents=True)
-                    root = base / "output"
-                    root.mkdir()
-                    request = base / "request.json"
-                    request.write_text(json.dumps({"source_url": url, "destination_dir": "test/export"}))
-                    runtime = base / "report.json"
-                    argv = ["artifact_task.py", "produce", "feishu-export", str(request), str(root)]
-                    with patch("playwright.sync_api.sync_playwright") as start, \
-                         patch.object(exporter, "extract_page_palette", return_value={}), \
-                         patch.dict(os.environ, {"TASK_RESULT_FILE": str(runtime),
-                                                 "ARTIFACT_OUTPUT_MODE": mode}), \
-                         patch.object(sys, "argv", argv), redirect_stderr(StringIO()) as stderr:
-                        browser = start.return_value.__enter__.return_value.chromium.launch.return_value
-                        browser.new_context.return_value.new_page.return_value = FakePage(page_data)
-                        artifact_task.report.initialize(runtime)
-                        self.assertEqual(artifact_task.main(), 2)
-                    browser.new_context.return_value.close.assert_called_once()
-                    browser.close.assert_called_once()
-                    self.assertEqual(stderr.getvalue(), "ARTIFACT_TASK_FAILED:" + reason + "\n")
-                    report = json.loads(runtime.read_text())
-                    self.assertEqual((report["status"], report["stage"], report["reason"]),
-                                     ("failed", "produce", reason))
-                    self.assertEqual(report["artifact_count"], 0)
-                    self.assertFalse(list(root.rglob("*.zip")))
-                    self.assertFalse(list(root.rglob("document.md")))
 
     def test_partial_pagination_never_packages_document(self):
         for index, change in enumerate([

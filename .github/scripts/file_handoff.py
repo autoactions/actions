@@ -5,21 +5,14 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import sys
-import tempfile
 
-from artifact_inputs import _destination, _unique_pairs
-from artifact_destination import approved_remote_path, plan_targets
-from artifact_upload import fingerprint, RcloneArtifactStore, UploadError
-import artifact_task_report as report
-import github_action
-import session_rclone
+from artifact_inputs import _destination
+from artifact_upload import fingerprint
 
 BUCKET = "mcp-workers-workflow-files"
 MAX_BYTES = 512 * 1024 * 1024
 ATTEMPT = r"[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 KEY = re.compile(r"files/" + ATTEMPT + r"/([A-Za-z0-9][A-Za-z0-9._-]{0,127})")
-NAMES = {"web-screenshot": "screenshot.png", "feishu-export": "archive.zip"}
 
 
 class HandoffError(ValueError):
@@ -107,87 +100,3 @@ class R2:
         if actual != {"size": ref["size_bytes"], "sha256": ref["sha256"]}:
             raise HandoffError("FILE_CONTENT_MISMATCH")
         return path
-
-
-def consumer_request():
-    with open(os.environ["GITHUB_EVENT_PATH"], "rb") as stream:
-        raw = stream.read(1024 * 1024 + 1)
-    if len(raw) > 1024 * 1024:
-        raise HandoffError("INPUT_INVALID")
-    inputs = json.loads(raw, object_pairs_hook=_unique_pairs)["inputs"]
-    size = inputs["size_bytes"]
-    if isinstance(size, str) and re.fullmatch(r"[1-9][0-9]{0,9}", size):
-        size = int(size)
-    return reference(inputs["file_key"], size, inputs["sha256"]), _destination(inputs["destination_dir"])
-
-
-def produce(kind, root, client, attempt):
-    name = NAMES[kind]
-    root = Path(root)
-    if not root.is_dir() or root.is_symlink():
-        raise HandoffError("ARTIFACT_UNVERIFIED")
-    report.begin_upload(None, name, 0)
-    ref = client.put(root / name, attempt)
-    try:
-        report.record_upload(None, name, "verified", 0, file_reference=ref)
-    except (OSError, ValueError):
-        # The PUT may already have completed; missing durable reference is
-        # not a definite failure and must not cause a new producer attempt.
-        raise HandoffError("R2_OUTCOME_UNKNOWN") from None
-    return ref
-
-
-def archive(ref, destination, client, store, remote_path, directory):
-    remote, base = approved_remote_path(remote_path)
-    name = ref["file_key"].rsplit("/", 1)[1]
-    targets = plan_targets({"downloads": [{"destination_dir": destination}]}, [[name]], base)
-    path = client.get(ref, directory)
-    report.produced(None, [name])
-    report.begin_upload(None, name, 0)
-    status = store.upload(path, remote + ":" + targets[0]["remote_target"])
-    report.record_upload(None, name, status, 0)
-    report.complete()
-
-
-def main():
-    mode = sys.argv[1]
-    try:
-        if mode == "produce":
-            produce(sys.argv[2], sys.argv[3], R2(github_action.task_configuration_values(), "UPLOAD"),
-                    os.environ["ATTEMPT_ID"].lower())
-        elif mode == "validate":
-            report.initialize()
-            consumer_request()
-            report.set_stage(None, "prepare")
-        elif mode == "archive":
-            ref, dest = consumer_request()
-            report.set_stage(None, "prepare")
-            client = R2(github_action.task_configuration_values(), "READ")
-            remote_path = os.environ["DOWNLOAD_REMOTE_PATH"]
-            remote, _ = approved_remote_path(remote_path)
-            with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as tmp:
-                config = Path(tmp) / "rclone.conf"
-                fd = os.open(config, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                    stream.write(os.environ.pop("RCLONE_CONFIG_CONTENT"))
-                store = RcloneArtifactStore(str(session_rclone.paths()[0]), config, remote)
-                download = Path(tmp) / "download"
-                download.mkdir(mode=0o700)
-                archive(ref, dest, client, store, remote_path, download)
-        else:
-            raise HandoffError("INPUT_INVALID")
-        print("FILE_HANDOFF_OK")
-        return 0
-    except Exception as error:
-        code = str(error) if isinstance(error, (HandoffError, UploadError)) else "FILE_TASK_FAILED"
-        if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,79}", code):
-            code = "FILE_TASK_FAILED"
-        unknown = code in {"R2_OUTCOME_UNKNOWN", "REMOTE_UNKNOWN", "REMOTE_UNVERIFIED"}
-        report.fail(None, "upload" if mode == "produce" or report.has_current_file() else "prepare",
-                    code, unknown=unknown)
-        print("FILE_HANDOFF_FAILED:" + code, file=sys.stderr)
-        return 2
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

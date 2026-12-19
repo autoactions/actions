@@ -72,11 +72,9 @@ repository write access.
 
 ### Reusable media and artifact helpers (Spec #200)
 
-The Actions repository now contains local Session helpers for media download,
-anonymous web screenshots, compact Markdown packaging, and Koofr upload with
-content verification. `media_download.py prepare` and
-`web_screenshot.py prepare` install their pinned tool only when explicitly requested; ordinary
-Session startup does not install them. The media command accepts a source URL
+The Actions repository contains reusable media download, compact Markdown
+packaging, and verified cloud upload helpers. `media_download.py prepare` installs
+the pinned download tool only when explicitly requested; ordinary Session startup does not install it. The media command accepts a source URL
 from stdin (`-`) so signed query strings need not appear in shell history or
 process arguments. Its receipt records only a source identity hash and verified
 file hashes.
@@ -108,24 +106,16 @@ a private archive dependency). Unsupported remote backends are rejected.
 
 Feishu raster asset verification uses Pillow (already a private archive dependency); install it only when exporting documents.
 
-The public Tasks `media-download`, `feishu-export` and
-`web-screenshot` reuse these helpers after signed Claim. They accept public
-HTTPS sources without query strings or credentials and a relative destination
-directory under the existing Owner-approved `DOWNLOAD_REMOTE_PATH`. Media
-selects video or normalized Opus audio and optional subtitles; screenshots
-select full-page or viewport. Feishu accepts anonymous native documents/Wikis.
-The source container uses the shared artifact Task network isolation, no personal
-Profile or cloud credentials; the separate uploader verifies its output with
-the existing rclone store. No GitHub Artifact contains source content.
-Keep destination directories separate from legacy or external clients that may
-overwrite files; native create-only protection applies to these three Tasks and
-the shared Session helper, not to arbitrary external writers. These Tasks require actual
-execution-repository acceptance before production exposure.
+The public `media-download` Task accepts public HTTPS sources without query
+strings or credentials and a relative destination under the Owner-approved
+`DOWNLOAD_REMOTE_PATH`. It produces video or normalized Opus audio and optional
+subtitles. The isolated source container receives neither a personal Profile
+nor cloud credentials. A separate uploader saves directly to the cloud drive
+and verifies content using the existing rclone store. No GitHub Artifact
+contains source content.
 
-
-The three Tasks return a signed structured business report separately from
-the physical GitHub Run status, following the existing Cloud Transfer report
-semantics. Status is `succeeded`, `failed` or `unknown`; outcome is `uploaded`,
+The Task returns a signed business report separately from the physical GitHub
+Run status, following the existing Cloud Transfer report semantics. Status is `succeeded`, `failed` or `unknown`; outcome is `uploaded`,
 `partial`, `failed` or `unknown`. The report records new uploads,
 identical existing files, a bounded
 list of verified filenames, the failed or uncertain file, a safe reason code
@@ -135,77 +125,28 @@ this report only when a Published Plan explicitly selects the Task output.
 Changing the declared output schema changes the reviewed Action contract. The report does not replace the physical Run
 status or authorize downstream Workflow steps; both are evaluated separately.
 
-### Notion native backup (Spec #231)
+### Retired Tasks (Spec #265)
 
-`notion-backup` is an Owner-configured GitHub Task, not a browser Session or
-a GitHub schedule. It claims the approved physical Run before restoring the
-fixed Ubuntu Chrome Cache. It restores the exact existing authenticated Cache
-into its own private, disposable Profile and never saves or overwrites Cache
-entries. The fixed Ubuntu Session remains the login and Cache-save authority.
-The independent Chrome Session contract is unchanged. A missing, incompatible
-or unauthenticated Profile fails the backup; use the normal fixed Ubuntu
-browser login and verified normal close to repair it.
+The six retired GitHub Task definitions no longer accept new runs from this
+catalog: `web-screenshot`, `web-screenshot-file`, `feishu-export`,
+`feishu-export-file`, `notion-backup` and `file-archive`. Historical runs and
+already stored Notion backups are not removed by source retirement. Shared
+offline document conversion and media helpers remain available to the independently maintained
+Yitang Archive; they are not public Workflow Tasks.
 
-The Task has no public destination, URL, credential or Profile parameters.
-After the coordinated #1431 cutover, configure `VAR_NOTION_BACKUP_CONFIG` as a Variable on the Workflow Worker:
-```json
-{
-  "roots": {
-    "Wiki": "https://app.notion.com/p/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "Records": "https://app.notion.com/p/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb?v=cccccccccccccccccccccccccccccccc"
-  },
-  "destination": "Storage:Backups/Notion"
-}
-```
-Use a stable archive name for each Notion page or complete database view link.
-The Task derives page and view identities from the links; do not configure
-view names or nested database IDs. The first real export is independently
-compared with its online source. Routine backups check the configured root,
-exported database rows, internal references and attachments; they cannot
-guarantee detection of a silently omitted, unreferenced nested database.
-The current owner-specific configuration is not part of this repository.
-The supported native export UI currently uses
-Chinese labels. Unknown menu or export settings fail rather than exporting
-a different format or view. No private Notion export endpoint or API token
-is used.
-
-Set `SECRET_NOTION_BACKUP_PASSWORD` as a Secret on the Workflow Worker to a strong independently
-retained recovery password. Reuse `SESSION_BROWSER_CACHE_KEY` and the existing Repository Secret `RCLONE_CONFIG` (shared by other consumers, retained in GitHub). The Task reads its reviewed configuration once after Claim, uses a private temporary file, and cleans it up after execution. The Action declaration changes its reviewed digest: the compatible Worker and valid configuration must be ready before coordinating Actions main and republishing the approved Plan. Retain the existing production configuration until the cutover is verified and retirement authorized. The browser receives neither the
-backup password nor rclone credentials. After Chrome closes, the original
-native ZIPs, manifest and offline reading instructions are packaged as a
-standard TAR and encrypted using GPG symmetric AES256. Decrypt and compare
-the TAR SHA-256 before upload. The manifest preserves database columns,
-page IDs, counts and archive hashes, not the complete native Schema,
-views or editing history. Independently recover by running
-`gpg --output notion.tar --decrypt ARCHIVE.tar.gpg` and extracting the TAR;
-enter the password through GPG's prompt. Retain old passwords until the
-corresponding backups are retired.
-
-The Task verifies ZIP structure and local references, uses the existing
-create-only Koofr upload and downloads the ciphertext to compare SHA-256.
-Automatic archive names contain the UTC creation time, Run identity and
-ciphertext MD5; remote content must match the fingerprint before it counts
-toward retention. After confirming the new archive and the newest two valid
-automatic archives, remove only older valid automatic archives. Never prune
-manual archives or unmatched objects. Uncertain upload or deletion is
-reconciled against actual remote state; do not blindly rerun an uncertain
-effect. The signed result distinguishes verified backup bytes from incomplete
-retention. A historical automatic archive with a mismatched checksum is kept,
-excluded from the valid count and reported as a retention failure even when
-the new backup is verified. Do not rerun the backup merely for that warning.
-No external verification marker is needed.
-
-Before enabling the weekly Workflow schedule, verify the newly saved Profile
-on an independent Runner, complete a real export and compare its scope to the
-online source, decrypt an uploaded archive using the Owner's independently
-held password, and verify that the fixed Session login remains usable.
-Do not treat source CI as that acceptance. If the cache or authentication
-expires, repair through the existing normal Session login and save path.
+Existing Notion archives remain recoverable without the retired Task. To
+recover, use `gpg --output notion.tar --decrypt ARCHIVE.tar.gpg`, enter the
+original password through GPG's prompt, then extract the TAR and read the
+enclosed manifest and offline instructions. Keep the corresponding password
+as long as the archive must remain recoverable. The
+[pre-retirement documentation](https://github.com/lirtual/actions/blob/4ca1a3978277a8e1edd68bf879df6020fd7b4f44/README.md#notion-native-backup-spec-231)
+records the former workflow and archive format; it is not a supported way to
+start a new backup.
 
 ### Cloudflare Action Provider
 
-The existing `cloudflare-actions` Worker exposes the reviewed Bark and Email
-Actions through its private `ACTIONS` Service Binding. Its manifests, handlers,
+The existing `cloudflare-actions` Worker exposes the reviewed `bark.send` and
+`email.send` Actions through its private `ACTIONS` Service Binding. Its manifests, handlers,
 Wrangler configuration and compatibility notes live under `apps/actions-worker/`.
 
 Run the Provider's offline checks from the repository root:
@@ -255,8 +196,8 @@ Independent Chrome Session always uses a disposable /config, never the Ubuntu
 Profile. It can coexist with Ubuntu and occupies one of the existing four slots.
 
 The fixed Ubuntu Profile Cache and Pi Agent encrypted OAuth cache use the repository
-Secret `SESSION_CACHE_KEY` as their encryption master key. Ubuntu, Notion Backup and
-Pi Agent receive this same Runner-level key under their existing runtime variable
+Secret `SESSION_CACHE_KEY` as their encryption master key. Ubuntu and Pi Agent
+receive this same Runner-level key under their existing runtime variable
 names. It is separate from each Worker’s Cloudflare runtime configuration.
 The encrypted Profile format derives a browser-specific AES-256-GCM key with
 HKDF-SHA256. New `aead2` entries are restored first, with `aead1` entries as a
@@ -467,35 +408,10 @@ Session Ready reports the same immutable Runner hold deadline (epoch millisecond
 
 ### Temporary file handoff (Spec #1401)
 
-The existing `web-screenshot` and `feishu-export` Tasks retain their direct
-Koofr delivery contracts and single-Runner execution. Use
-`github.web-screenshot-file` or `github.feishu-export-file` when the produced
-file must be consumed by a separate Task. Both reuse the existing isolated
-source implementation; the trusted host uploads the single file to private
-R2 after the source container exits. The signed result adds `file_key`,
-`size_bytes` and `sha256`. No credentials or signed URLs are outputs.
-
-`github.file-archive` maps those three fields from a successful dependency
-Step and accepts a relative `destination_dir` under the existing approved
-Koofr base. It retrieves the immutable object, checks length and SHA-256,
-and reuses the existing create-only verified archive uploader. It does not
-reproduce the upstream file when missing, expired or inaccessible. Example
-consumer inputs (with the producer in `needs`):
-
-```yaml
-file_key: {ref: steps.produce.output.file_key}
-size_bytes: {ref: steps.produce.output.size_bytes}
-sha256: {ref: steps.produce.output.sha256}
-destination_dir: reports
-```
-
-Initial implementation supports single files up to 512 MiB, using the
-dedicated private Standard bucket `mcp-workers-workflow-files`. The reviewed
-Workflow Worker provides native Variable `VAR_R2_ENDPOINT` and the corresponding Secrets `SECRET_R2_UPLOAD_ACCESS_KEY_ID` /
-`SECRET_R2_UPLOAD_SECRET_ACCESS_KEY` or `SECRET_R2_READ_ACCESS_KEY_ID` /
-`SECRET_R2_READ_SECRET_ACCESS_KEY`. Tasks declare only the corresponding logical names in the `variables` and `secrets` arrays of `WORKFLOW_ACTION_CONFIGURATION`. These are proposed bucket-scoped credentials,
-not provisioned by source or CI. Producers need object read/write access;
-the consumer needs only read. Existing Koofr credentials remain unchanged.
-Configure native Lifecycle only after retention and recovery are verified.
-Actual production provisioning, authorization, and end-to-end acceptance
-remain separately controlled by #1401.
+The reusable R2 helpers in `.github/scripts/file_handoff.py` keep single-file
+exchange available for future approved Tasks without an independent archive
+Action. The reference is `file_key`, `size_bytes` and `sha256`, not a
+credential or signed URL. Conditional upload prevents replacement; downloads
+check size and hash. The 512 MiB per-file boundary, private Standard bucket
+and native lifecycle are unchanged. Upload and read identities remain
+separate; no production resource is provisioned or retired by source changes.

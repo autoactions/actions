@@ -362,7 +362,7 @@ fs.writeFileSync(destination, Buffer.concat([
 
     def test_profile_consumers_use_single_key_and_preserve_archive_format_fallback(self):
         workflows = Path(__file__).resolve().parents[1] / ".github" / "workflows"
-        for name, count in (("ubuntu.yml", 3), ("notion-backup.yml", 2)):
+        for name, count in (("ubuntu.yml", 3),):
             workflow = (workflows / name).read_text()
             self.assertEqual(workflow.count("SESSION_CACHE_KEY: ${{ secrets.SESSION_CACHE_KEY }}"), count)
             self.assertNotIn("SESSION_CACHE_KEY: ${{ secrets.SESSION_BROWSER_CACHE_KEY }}", workflow)
