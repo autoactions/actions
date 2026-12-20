@@ -281,9 +281,13 @@ def session_cache(mode):
         output("saved", "1")
 
 
+def valid_profile_directory(choice):
+    return re.fullmatch(r"(?:Default|Profile [1-9][0-9]{0,8})", choice) is not None
+
+
 def select_profile():
     choice = os.environ.get("SESSION_BROWSER_PROFILE_DIRECTORY", "")
-    if not re.fullmatch(r"(?:Default|Profile [1-9][0-9]{0,8})", choice):
+    if not valid_profile_directory(choice):
         raise ValueError("Invalid native Chrome Profile directory")
     identity, _, _ = session_paths()
     identity.mkdir(mode=0o700, exist_ok=True)

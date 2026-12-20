@@ -148,6 +148,13 @@ def start():
         from session_idle import idle_timeout_ms
         idle_timeout_ms()  # Reject invalid repository settings before Claim.
 
+    if os.getenv("GITHUB_WORKFLOW") == "ubuntu":
+        choice = os.getenv("SESSION_BROWSER_PROFILE_DIRECTORY", "")
+        if choice:
+            from session_browser_cache import valid_profile_directory
+            if os.getenv("SESSION_TAILSCALE_HOSTNAME") != "session-ubuntu" or not valid_profile_directory(choice):
+                raise action.SafeProtocolError("invalid_fixed_ubuntu_profile_directory")
+
 
 def mark_ready():
     # Only Ubuntu's signed Ready establishes the idle clock. Windows is unchanged.

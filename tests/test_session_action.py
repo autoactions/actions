@@ -576,6 +576,22 @@ class SessionProtocolTests(unittest.TestCase):
                 ):
                     session.start()
 
+    def test_only_fixed_ubuntu_accepts_a_valid_profile_directory(self):
+        for mode, choice, allowed in [
+            ("session-ubuntu", "Profile 1", True), ("session-ubuntu", "Default", True),
+            ("sa-temporary", "", True), ("sa-temporary", "Profile 1", False),
+            ("session-ubuntu", "Profile 0", False), ("session-ubuntu", "Profile 1\n", False),
+        ]:
+            with self.subTest(mode=mode, choice=choice), mock.patch.dict(os.environ, {
+                "GITHUB_WORKFLOW": "ubuntu", "DURATION_MINUTES": "5",
+                "SESSION_TAILSCALE_HOSTNAME": mode, "SESSION_BROWSER_PROFILE_DIRECTORY": choice,
+            }, clear=True), mock.patch.object(session, "recorded_start", return_value=1000):
+                if allowed:
+                    session.start()
+                else:
+                    with self.assertRaisesRegex(ValueError, "invalid_fixed_ubuntu_profile_directory"):
+                        session.start()
+
     def test_requested_normal_ubuntu_stop_never_seals_a_profile(self):
         import sys
         with tempfile.TemporaryDirectory() as root:
