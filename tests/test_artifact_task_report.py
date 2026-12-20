@@ -15,6 +15,7 @@ import artifact_task as task
 import artifact_task_report as report
 import github_action as action
 from artifact_upload import UploadError
+from test_artifact_task import write_source
 
 
 class _ResultReply:
@@ -55,18 +56,24 @@ class ArtifactTaskReportTests(unittest.TestCase):
 
 
     def _run_upload(self, error):
-        root = Path(self.temp.name) / ("output-" + str(error))
+        root = Path(self.temp.name) / "output"
         root.mkdir()
-        (root / "one.mp4").write_bytes(b"one")
-        (root / "two.vtt").write_bytes(b"two")
-        (root / "three.vtt").write_bytes(b"three")
+        for index in range(1, 4):
+            (root / str(index)).mkdir()
         request = {
-            "source_url": "https://example.com/video",
-            "destination_dir": "one",
-            "media_kind": "video",
-            "subtitles": False,
+            "urls": [f"https://example.com/{index}" for index in range(1, 4)],
+            "path": "one",
+            "media": ["video", "subtitles"],
         }
-        request_file = Path(self.temp.name) / ("request-" + str(error) + ".json")
+        (root / task.MANIFEST).write_text(json.dumps([
+            {**write_source(root / "1", [("video", "one.mp4")]), "failures": [
+                {"kind": "subtitles", "code": "SUBTITLES_NOT_AVAILABLE"}]},
+            {**write_source(root / "2", [("subtitles", "two.vtt")]), "failures": [
+                {"kind": "video", "code": "VIDEO_NOT_AVAILABLE"}]},
+            {**write_source(root / "3", [("subtitles", "three.vtt")]), "failures": [
+                {"kind": "video", "code": "VIDEO_NOT_AVAILABLE"}]},
+        ]), encoding="utf-8")
+        request_file = Path(self.temp.name) / "request.json"
         request_file.write_text(json.dumps(request), encoding="utf-8")
         with patch.dict(os.environ, {
             "TASK_RESULT_FILE": str(self.path),
@@ -75,48 +82,26 @@ class ArtifactTaskReportTests(unittest.TestCase):
         }, clear=False), patch.object(task.shutil, "which", return_value="/rclone"), \
                 patch.object(task, "RcloneArtifactStore") as factory, \
                 patch.object(sys, "argv", [
-                    "artifact_task.py", "upload", "media-download",
-                    str(request_file), str(root),
+                    "artifact_task.py", "upload", str(request_file), str(root),
                 ]):
-            factory.return_value.upload.side_effect = ["verified", UploadError(error)]
+            task.record_produced(request, root)
+            def transfer(local, target, *, before_create, expected_sha256):
+                if local.name == "one.mp4":
+                    before_create()
+                    return "verified"
+                if local.name == "two.vtt":
+                    if error == "REMOTE_UNKNOWN":
+                        before_create()
+                    raise UploadError(error)
+                return "skipped"
+            factory.return_value.upload.side_effect = transfer
             self.assertEqual(task.main(), 2)
-            self.assertEqual(factory.return_value.upload.call_count, 2)
+            expected_calls = 2 if error == "REMOTE_UNKNOWN" else 3
+            self.assertEqual(factory.return_value.upload.call_count, expected_calls)
+            self.assertEqual(factory.return_value.upload.call_args_list[0].args[1],
+                             "koofr:Downloads/one/one.mp4")
+        report.interrupted(self.path, "upload")
         return self.read()
-
-    def test_primary_media_is_uploaded_before_optional_subtitles(self):
-        root = Path(self.temp.name) / "media"
-        root.mkdir()
-        for suffix in (".vtt", ".srt", ".ass", ".lrc"):
-            (root / ("video" + suffix)).write_bytes(b"subtitle")
-        (root / "video.mp4").write_bytes(b"video")
-        self.assertEqual(task.artifact_names("media-download", root), [
-            "video.mp4", "video.ass", "video.lrc", "video.srt", "video.vtt",
-        ])
-
-    def test_host_records_produced_count_after_producer_exit(self):
-        report.initialize(self.path)
-        report.set_stage(self.path, "produce")
-        self.assertIn("文件生成进行中", self.read()["summary"])
-        helper = ROOT / ".github/scripts/artifact_task_report.py"
-        subprocess.run([
-            sys.executable, str(helper), "produced", str(self.path), "3",
-        ], check=True, capture_output=True, text=True)
-        value = self.read()
-        self.assertEqual(value["stage"], "produce")
-        self.assertEqual(value["artifact_count"], 3)
-        self.assertEqual(value["not_attempted_count"], 3)
-        self.assertIn("已生成 3 个文件", value["summary"])
-
-    def test_empty_produced_count_fails_before_uploader(self):
-        helper = ROOT / ".github/scripts/artifact_task_report.py"
-        result = subprocess.run([
-            sys.executable, str(helper), "produced", str(self.path), "0",
-        ], capture_output=True, text=True, check=False)
-        self.assertEqual(result.returncode, 2)
-        value = self.read()
-        self.assertEqual(value["status"], "failed")
-        self.assertEqual(value["reason"], "ARTIFACT_UNVERIFIED")
-        self.assertEqual(value["artifact_count"], 0)
 
     def test_untrusted_producer_does_not_receive_report_mount(self):
         runner = (ROOT / ".github/scripts/artifact-task-runner.sh").read_text()
@@ -124,7 +109,7 @@ class ArtifactTaskReportTests(unittest.TestCase):
         uploader = runner.split("phase=upload", 1)[1]
         self.assertNotIn("/report", producer)
         self.assertIn('"$report_dir:/report:rw"', uploader)
-        self.assertIn('artifact_task_report.py" produced', producer)
+        self.assertIn('artifact_task.py" produced', producer)
         self.assertIn("artifact_task.py upload", uploader)
 
     def test_success_distinguishes_uploaded_and_existing_verified_files(self):
@@ -268,26 +253,30 @@ class ArtifactTaskReportTests(unittest.TestCase):
         self.assertEqual(value["stage"], "complete")
         self.assertEqual(value["reason"], "")
 
-    def test_upload_adapter_submits_partial_report_for_unknown_result(self):
+    def test_upload_adapter_preserves_unknown_and_never_attempts_later_file(self):
         value = self._run_upload("REMOTE_UNKNOWN")
         self.assertEqual(value["status"], "unknown")
-        self.assertEqual(value["outcome"], "partial")
+        self.assertEqual(value["outcome"], "unknown")
         self.assertEqual(value["reason"], "REMOTE_UNKNOWN")
         self.assertEqual(value["artifact_count"], 3)
         self.assertEqual(value["uploaded_count"], 1)
         self.assertEqual(value["not_attempted_count"], 1)
-        self.assertEqual(value["unknown_file"], "three.vtt")
+        self.assertEqual(value["unknown_file"], "two.vtt")
+        self.assertEqual(value["resume_condition"], "reconcile_original_attempt_no_replay")
 
-    def test_upload_adapter_submits_partial_report_for_known_conflict(self):
+    def test_upload_adapter_continues_after_known_conflict(self):
         value = self._run_upload("DESTINATION_CONFLICT")
         self.assertEqual(value["status"], "failed")
         self.assertEqual(value["outcome"], "partial")
         self.assertEqual(value["reason"], "DESTINATION_CONFLICT")
         self.assertEqual(value["artifact_count"], 3)
         self.assertEqual(value["uploaded_count"], 1)
-        self.assertEqual(value["failed_file"], "three.vtt")
-        self.assertEqual(value["not_attempted_count"], 1)
+        self.assertEqual(value["skipped_count"], 1)
+        self.assertEqual(value["failed_count"], 4)
+        self.assertEqual(value["not_attempted_count"], 0)
+        self.assertEqual(value["failed_file"], "two.vtt")
         self.assertEqual(value["unknown_file"], "")
+        self.assertIn("source:2:subtitles:upload:DESTINATION_CONFLICT", value["failures"])
 
     def test_signed_result_submits_the_exact_bounded_business_report(self):
         report.initialize(self.path)
@@ -434,6 +423,28 @@ class ArtifactTaskReportTests(unittest.TestCase):
         self.assertTrue(all(len(name) <= 48 and name.endswith(".mp4")
                             for name in value["verified_files"]))
         self.assertLess(self.path.stat().st_size, 3500)
+
+    def test_batch_report_with_long_unicode_and_failures_stays_signable(self):
+        names = ["🎬" * 80 + str(index) + ".mp4" for index in range(6)]
+        failures = [f"source:{i}:subtitles:produce:" + "A" * 80 for i in range(1, 6)]
+        report.produced(self.path, names, failures=failures)
+        for i, name in enumerate(names[:4]):
+            report.begin_upload(self.path, name, len(names) - i - 1)
+            report.record_upload(self.path, name, "verified", len(names) - i - 1)
+        report.begin_upload(self.path, names[4], 1)
+        report.record_batch_failure(self.path, names[4], "DESTINATION_CONFLICT", 1,
+                                    "source:5:video:upload:DESTINATION_CONFLICT")
+        report.begin_upload(self.path, names[5], 0)
+        report.fail(self.path, "upload", "REMOTE_UNVERIFIED", unknown=True)
+        value = self.read()
+        payload = json.dumps({"attemptId": "11111111-1111-4111-8111-111111111111",
+                              "result": value}, separators=(",", ":")).encode("utf-8")
+        self.assertLessEqual(len(payload), 4096)
+        self.assertEqual(value["outcome"], "unknown")
+        self.assertEqual(value["uploaded_count"], 4)
+        self.assertEqual(value["failed_count"], 6)
+        self.assertEqual(len(set(value["verified_files"])), 4)
+        self.assertTrue(value["failures_truncated"])
 
     def test_media_download_output_contract_is_closed(self):
         source = (ROOT / ".github/workflows/media-download.yml").read_text()

@@ -14,30 +14,26 @@ on:
         description: Server-owned execution capability
         type: string
         required: true
-      source_url:
-        description: Approved public HTTPS source without credentials or query
+      urls:
+        description: Public HTTPS media links, one per line (no credentials or signed links)
         type: string
         required: true
-      destination_dir:
-        description: Relative directory under the Owner-approved remote base
+      media:
+        description: Media
         type: string
-        required: true
-      media_kind:
-        description: Select video or normalized Opus audio
-        type: choice
-        required: true
-        options: [video, audio]
-      subtitles:
-        description: Include available subtitles
-        type: boolean
+        default: '["video"]'
         required: false
-        default: false
+      path:
+        description: Relative cloud directory under the approved base
+        type: string
+        required: true
 
 env:
   WORKFLOW_ACTION_PUBLIC: "true"
   WORKFLOW_ACTION_TYPE: task
+  WORKFLOW_ACTION_INPUT_RULES: '{"urls":{"type":"array","minItems":1,"items":{"type":"string","minLength":1,"maxLength":2048,"pattern":"^https://(?![^\\s#]*[?&;][^&;=#]*%(?!20)[0-7][0-9a-fA-F][^&;=#]*=)(?![^\\s#]*[?&;](?:(?:[^&;=#]*[_-])?(?:[tT][oO][kK][eE][nN]|[sS][eE][cC][rR][eE][tT]|[pP][aA][sS][sS][wW][oO][rR][dD]|[pP][aA][sS][sS][wW][dD]|[cC][oO][oO][kK][iI][eE]|[aA][uU][tT][hH](?:[oO][rR][iI][zZ][aA][tT][iI][oO][nN])?|[sS][iI][gG](?:[nN][aA][tT][uU][rR][eE])?|[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL]|[aA][pP][iI][_-]?[kK][eE][yY]|[kK][eE][yY][_-]?[pP][aA][iI][rR][_-]?[iI][dD]|[pP][oO][lL][iI][cC][yY]|[jJ][wW][tT])|[xX]-(?:[aA][mM][zZ]|[gG][oO][oO][gG])-[^&;=#]+)=)[^/?#@\\\\\\s]+(?:[/?][^\\s#\\\\]*)?$"}},"media":{"type":"array","minItems":1,"items":{"type":"string","enum":["video","audio","subtitles"]}},"path":{"minLength":1,"examples":["Downloads/Media"]}}'
   WORKFLOW_ACTION_OUTPUT_KIND: structured
-  WORKFLOW_ACTION_OUTPUT_SCHEMA: '{"type":"object","additionalProperties":false,"required":["status","stage","outcome","summary","reason","resume_condition","artifact_count","uploaded_count","skipped_count","not_attempted_count","verified_files","verified_files_truncated","failed_file","unknown_file"],"properties":{"status":{"type":"string","enum":["succeeded","failed","unknown"]},"stage":{"type":"string","enum":["validate","prepare","produce","upload","complete"]},"outcome":{"type":"string","enum":["uploaded","partial","unknown","failed"]},"summary":{"type":"string","maxLength":120},"reason":{"type":"string","maxLength":80},"resume_condition":{"type":"string","maxLength":80},"artifact_count":{"type":"integer","minimum":0},"uploaded_count":{"type":"integer","minimum":0},"skipped_count":{"type":"integer","minimum":0},"not_attempted_count":{"type":"integer","minimum":0},"verified_files":{"type":"array","items":{"type":"string","maxLength":48},"maxItems":4},"verified_files_truncated":{"type":"boolean"},"failed_file":{"type":"string","maxLength":48},"unknown_file":{"type":"string","maxLength":48}}}'
+  WORKFLOW_ACTION_OUTPUT_SCHEMA: '{"type":"object","additionalProperties":false,"required":["status","stage","outcome","summary","reason","resume_condition","artifact_count","uploaded_count","skipped_count","not_attempted_count","verified_files","verified_files_truncated","failed_file","unknown_file"],"properties":{"status":{"type":"string","enum":["succeeded","failed","unknown"]},"stage":{"type":"string","enum":["validate","prepare","produce","upload","complete"]},"outcome":{"type":"string","enum":["uploaded","partial","unknown","failed"]},"summary":{"type":"string","maxLength":120},"reason":{"type":"string","maxLength":80},"resume_condition":{"type":"string","maxLength":80},"artifact_count":{"type":"integer","minimum":0},"uploaded_count":{"type":"integer","minimum":0},"skipped_count":{"type":"integer","minimum":0},"not_attempted_count":{"type":"integer","minimum":0},"verified_files":{"type":"array","items":{"type":"string","maxLength":48},"maxItems":4},"verified_files_truncated":{"type":"boolean"},"failed_file":{"type":"string","maxLength":48},"unknown_file":{"type":"string","maxLength":48},"failed_count":{"type":"integer","minimum":0},"failures":{"type":"array","items":{"type":"string","maxLength":112},"maxItems":4},"failures_truncated":{"type":"boolean"}}}'
 
 permissions:
   contents: read
@@ -64,18 +60,20 @@ jobs:
           WORKFLOW_ACTION_CLAIM_URL: ${{ vars.WORKFLOW_ACTION_CLAIM_URL }}
         run: |
           set -euo pipefail
+          # Leave time inside the physical job for cleanup and its signed receipt.
+          echo "MEDIA_TASK_END=$(( $(date +%s) + 295 * 60 ))" >> "$GITHUB_ENV"
           python3 .github/scripts/github_action.py claim
 
-      - name: Validate public-source artifact request
+      - name: Validate public media request
         id: validate
         shell: bash
         env:
           TASK_RESULT_FILE: ${{ runner.temp }}/artifact-task-result.json
         run: |
           set -euo pipefail
-          python3 .github/scripts/artifact_task.py validate media-download
+          python3 .github/scripts/artifact_task.py validate
 
-      - name: Produce and upload verified isolated artifact
+      - name: Produce and deliver verified media
         shell: bash
         env:
           ATTEMPT_ID: ${{ inputs.attempt_id }}
@@ -84,7 +82,7 @@ jobs:
           RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}
         run: |
           set -euo pipefail
-          bash .github/scripts/artifact-task-runner.sh media-download
+          bash .github/scripts/artifact-task-runner.sh
 
       - name: Submit signed Artifact Task report
         if: always() && steps.validate.outcome != 'skipped'

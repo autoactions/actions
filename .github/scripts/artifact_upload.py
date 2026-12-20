@@ -30,7 +30,7 @@ class UploadError(ValueError):
     """Safe constant outcome codes; never contain paths or remote details."""
 
 
-def fingerprint(path, algorithm="md5"):
+def fingerprint(path, algorithm="md5", *, expected_sha256=None):
     """Return size and the requested digest for a quiescent regular file."""
     if not isinstance(path, (str, os.PathLike)):
         raise UploadError("LOCAL_UNVERIFIED")
@@ -41,6 +41,8 @@ def fingerprint(path, algorithm="md5"):
                 before.st_size < 0):
             raise UploadError("LOCAL_UNVERIFIED")
         digest = hashlib.new(algorithm, usedforsecurity=False)
+        verification = digest if algorithm == "sha256" else (
+            hashlib.sha256() if expected_sha256 is not None else None)
         size = 0
         with path.open("rb") as source:
             opened = os.fstat(source.fileno())
@@ -53,12 +55,16 @@ def fingerprint(path, algorithm="md5"):
                 if not block:
                     break
                 digest.update(block)
+                if verification is not None and verification is not digest:
+                    verification.update(block)
                 size += len(block)
             after = os.fstat(source.fileno())
         current = path.lstat()
         fields = lambda x: (x.st_dev, x.st_ino, x.st_mode, x.st_size,
                             x.st_mtime_ns, x.st_ctime_ns, x.st_nlink)
         if fields(opened) != fields(after) or fields(before) != fields(current) or size != after.st_size:
+            raise UploadError("LOCAL_UNVERIFIED")
+        if expected_sha256 is not None and verification.hexdigest() != expected_sha256:
             raise UploadError("LOCAL_UNVERIFIED")
         return {"size": size, algorithm: digest.hexdigest()}
     except (OSError, ValueError, TypeError):
@@ -253,7 +259,7 @@ class RcloneArtifactStore:
                 raise UploadError("LOCAL_UNVERIFIED") from None
         return output
 
-    def upload(self, local_file, remote_path):
+    def upload(self, local_file, remote_path, *, expected_sha256=None, before_create=None):
         """Create the target when absent, skip exact matches, reject conflicts.
 
         An interrupted upload is reconciled by reading the target. It is never
@@ -263,7 +269,8 @@ class RcloneArtifactStore:
         remote, directory, filename = approved_target(remote_path)
         if remote != self.remote:
             raise UploadError("DESTINATION_UNVERIFIED")
-        expected = fingerprint(local_file)
+        expected = (fingerprint(local_file) if expected_sha256 is None else
+                    fingerprint(local_file, expected_sha256=expected_sha256))
         lock_root = Path(tempfile.gettempdir()) / ("actions-upload-locks-" + str(os.getuid()))
         try:
             lock_root.mkdir(mode=0o700, exist_ok=True)
@@ -291,14 +298,24 @@ class RcloneArtifactStore:
             # checked from the same explicit destination input.
             try:
                 self._run(["mkdir", self.remote + ":" + directory])
-            except UploadError:
-                raise UploadError("REMOTE_UNKNOWN") from None
-            actual = self.inspect(remote_path)
+                actual = self.inspect(remote_path)
+            except UploadError as error:
+                if before_create is not None and str(error) in {"REMOTE_UNKNOWN", "REMOTE_UNVERIFIED"}:
+                    code = ("TRANSFER_BUDGET_EXHAUSTED" if time.monotonic() >= self.deadline
+                            else "REMOTE_PRECHECK_FAILED")
+                    raise UploadError(code) from None
+                raise
             if actual is not None:
                 if actual == expected:
                     return "skipped"
                 raise UploadError("DESTINATION_CONFLICT")
 
+            if before_create is not None:
+                try:
+                    self._remaining()
+                except UploadError:
+                    raise UploadError("TRANSFER_BUDGET_EXHAUSTED") from None
+                before_create()
             transfer_error = None
             try:
                 self.create(local_file, directory, filename)
