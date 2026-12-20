@@ -177,9 +177,17 @@ class NativeMediaTests(unittest.TestCase):
         self.www = self.root / "www"
         self.www.mkdir()
         self.requests = []
+        self.denied = set()
         requests = self.requests
+        denied = self.denied
 
         class Handler(SimpleHTTPRequestHandler):
+            def send_head(self):
+                if self.path in denied:
+                    self.send_error(403)
+                    return None
+                return super().send_head()
+
             def log_request(self, code="-", size="-"):
                 requests.append((self.command, self.path, code))
 
@@ -335,8 +343,8 @@ class NativeMediaTests(unittest.TestCase):
             self.assertCountEqual([{"codec_name": "vp9"}, {"codec_name": "opus"}], streams)
         self.assertEqual(checksums[0], checksums[1])
 
-    def _make_mux_with_preferred_standalone(self):
-        self._make_mp4(name="mux.mp4")
+    def _make_mux_with_preferred_standalone(self, *, mux_audio=True):
+        self._make_mp4(name="mux.mp4", audio=mux_audio)
         self._tool(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
                     "sine=frequency=880:duration=2", "-c:a", "libopus", "-b:a", "256k",
                     "-ac", "2", str(self.www / "preferred.webm")])
@@ -349,7 +357,7 @@ class NativeMediaTests(unittest.TestCase):
             "    base = url.rsplit('/', 1)[0]\n"
             "    return {'id':'stream-options','title':'Fixture','formats':[\n"
             "        {'format_id':'mux','url':f'{base}/mux.mp4','ext':'mp4','height':1080,\n"
-            "         'vcodec':'mp4v','acodec':'mp4a','abr':64},\n"
+            f"         'vcodec':'mp4v','acodec':{'mp4a' if mux_audio else 'none'!r},'abr':64}},\n"
             "        {'format_id':'preferred','url':f'{base}/preferred.webm','ext':'webm',\n"
             "         'vcodec':'none','acodec':'opus','abr':256}]}\n"
             "GenericIE._real_extract = extract\n"
@@ -384,6 +392,35 @@ class NativeMediaTests(unittest.TestCase):
         self.assertEqual(["audio"], [item["kind"] for item in result["artifacts"]])
         actual = self.root / "output" / result["artifacts"][0]["path"]
         self.assertEqual((self.www / "preferred.webm").read_bytes(), actual.read_bytes())
+
+    def test_native_video_asset_denied_keeps_separate_public_audio(self):
+        self._make_mux_with_preferred_standalone()
+        self.denied.add("/mux.mp4")
+        result = self._run_fixture("streams.html", ["video", "audio"])
+        self.assertEqual([{"kind": "video", "code": "SOURCE_ACCESS_DENIED"}], result["failures"])
+        self.assertEqual(["audio"], [item["kind"] for item in result["artifacts"]])
+        actual = self.root / "output" / result["artifacts"][0]["path"]
+        self.assertEqual((self.www / "preferred.webm").read_bytes(), actual.read_bytes())
+        self.assertEqual([("GET", "/mux.mp4", 403), ("GET", "/preferred.webm", 200)],
+                         self.requests)
+
+    def test_native_source_access_denied_does_not_start_second_acquisition(self):
+        self.denied.add("/streams.html")
+        result = self._run_fixture("streams.html", ["video", "audio"])
+        self.assertEqual([], result["artifacts"])
+        self.assertEqual([{"kind": kind, "code": "SOURCE_ACCESS_DENIED"}
+                          for kind in ("video", "audio")], result["failures"])
+        self.assertEqual([("GET", "/streams.html", 403)], self.requests)
+
+    def test_native_denied_selected_audio_is_not_retried(self):
+        self._make_mux_with_preferred_standalone(mux_audio=False)
+        self.denied.add("/preferred.webm")
+        result = self._run_fixture("streams.html", ["video", "audio"])
+        self.assertEqual([], result["artifacts"])
+        self.assertEqual([{"kind": kind, "code": "SOURCE_ACCESS_DENIED"}
+                          for kind in ("video", "audio")], result["failures"])
+        self.assertEqual([("GET", "/mux.mp4", 200), ("GET", "/preferred.webm", 403)],
+                         self.requests)
 
     def test_real_silent_video_and_native_audio_are_deliverable(self):
         self._make_mp4(audio=False, name="silent.mp4")
