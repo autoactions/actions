@@ -5,6 +5,7 @@ Chrome and verify cleanup. A successful archive is not proof of that boundary.
 Cache callers store only the final authenticated ciphertext file.
 """
 import hashlib
+import json
 import os
 import re
 from pathlib import Path
@@ -12,6 +13,8 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+import urllib.parse
+import urllib.request
 
 KEY_ENV = "SESSION_CACHE_KEY"
 CRYPTO = Path(__file__).with_name("session-browser-cache-crypto.mjs")
@@ -192,22 +195,59 @@ def validate_browser_version(profile):
         raise ValueError("cached Chrome version newer than Runner")
 
 
+def confirm_cache_miss(prefixes):
+    """The official Action can warn and return no key on service failure."""
+    from github_action import OPENER
+    repository = os.environ["GITHUB_REPOSITORY"]
+    ref = os.environ["GITHUB_REF"]
+    token = os.environ.pop("CACHE_RESTORE_TOKEN", "")
+    if (not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository)
+            or not ref.startswith("refs/heads/") or not token):
+        raise ValueError("Cache absence is not confirmed")
+    for branch in dict.fromkeys((ref, "refs/heads/main")):
+        for prefix in prefixes:
+            query = urllib.parse.urlencode({"key": prefix, "ref": branch, "per_page": 1})
+            request = urllib.request.Request(
+                f"https://api.github.com/repos/{repository}/actions/caches?{query}",
+                headers={"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json",
+                         "X-GitHub-Api-Version": "2022-11-28"})
+            with OPENER.open(request, timeout=8) as response:
+                data = json.loads(response.read(8193))
+                if not isinstance(data, dict) or data.get("actions_caches") != [] or data.get("total_count") != 0:
+                    raise ValueError("An existing or unconfirmed Cache cannot be treated as empty")
+
+
+
+def ubuntu_profile_reader():
+    hostname = os.getenv("SESSION_TAILSCALE_HOSTNAME", "")
+    if hostname == "session-ubuntu":
+        return True
+    run, attempt = (os.getenv(name, "") for name in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"))
+    return (bool(re.fullmatch(r"[0-9]{1,20}", run) and re.fullmatch(r"[0-9]{1,6}", attempt))
+            and hostname == f"sa-{run}-a{attempt}"
+            and valid_profile_directory(os.getenv("SESSION_BROWSER_PROFILE_DIRECTORY", "")))
+
+
+
 def session_cache(mode):
     if mode not in ("prepare", "restore", "save"):
         raise ValueError("invalid operation")
     from github_action import reviewed_runner
-    from session_idle import exchange, read_agent, ssh_state
-    if not reviewed_runner() or os.getenv("SESSION_TAILSCALE_HOSTNAME") != "session-ubuntu":
-        raise ValueError("browser Cache requires fixed Ubuntu Session")
+    chrome = reviewed_runner("chrome")
+    ubuntu = reviewed_runner() and ubuntu_profile_reader()
+    if not (chrome or ubuntu) or (mode == "save" and not chrome):
+        raise ValueError("browser Cache is writable only by Chrome Session")
     if mode == "restore" and os.getenv("CACHE_RESTORE_OUTCOME") != "success":
-        print("::warning::Browser Cache restore action failed; preserving previous snapshot")
-        return
+        output("restore_state", "download_failed")
+        raise ValueError("browser Cache download not confirmed")
     try:
         material = key()
     except ValueError:
         if mode == "prepare":
             print("::warning::Browser Cache unavailable: missing or invalid key")
             output("enabled", "0")
+            if chrome:
+                raise
             return
         raise
 
@@ -230,35 +270,49 @@ def session_cache(mode):
             directory.mkdir(mode=0o700, exist_ok=True)
             private_directory(directory)
         private_directory(storage)
+        if not os.path.lexists(encrypted):
+            if os.getenv("CACHE_RESTORE_MATCHED_KEY"):
+                raise ValueError("Matched browser Cache did not produce an archive")
+            prefix, legacy_prefix, _ = fixed_chrome_cache_names(material, generation)
+            confirm_cache_miss((prefix, legacy_prefix))
+        else:
+            os.environ.pop("CACHE_RESTORE_TOKEN", None)
         state = restore_profile(encrypted, profile, scope, validate_browser_version, material)
         if state == "restored":
-            # The authenticated archive was sealed after a verified close.
-            # Before any writer starts it is safe for direct manual handoff.
-            from ubuntu_browser_gui import mark_closed
-            mark_closed(profile)
             encrypted.unlink()
         print("Browser Cache:", state)
-        output("can_save", "1")
+        output("restore_state", state)
     elif mode == "save":
-        # Hold has stopped SSH ingress and frozen RCA. Recheck at the actual
-        # archive boundary; a missing lock by itself never authorizes save.
-        fresh = read_agent()
-        if not fresh or fresh["state"] != "idle" or exchange("verify-frozen") != "ready" or ssh_state(final=True) != "clear":
-            print("::warning::Browser Cache snapshot skipped: stop fence not confirmed")
-            return
-        from ubuntu_browser_gui import ManualBrowser, clean_evidence
-        if not profile.is_dir():
-            return
-        if not clean_evidence(profile):
-            print("::warning::Browser Cache snapshot skipped: normal close not confirmed")
-            return
-        if ManualBrowser().status() != {"state": "absent"}:
-            print("::warning::Browser Cache snapshot skipped: GUI stop not confirmed")
-            return
+        from session_chrome import profile_closed
+        if os.getenv("CACHE_RESTORE_STATE") not in ("miss", "restored"):
+            raise ValueError("browser Cache restore not confirmed")
+        if not profile_closed(profile):
+            raise ValueError("Chrome Session normal close not confirmed")
         save_closed_profile(profile, encrypted, scope, generation, material)
         output("saved", "1")
-    else:
-        raise ValueError("invalid operation")
+
+
+def valid_profile_directory(choice):
+    return re.fullmatch(r"(?:Default|Profile [1-9][0-9]{0,8})", choice) is not None
+
+
+def select_profile():
+    choice = os.environ.get("SESSION_BROWSER_PROFILE_DIRECTORY", "")
+    if not ubuntu_profile_reader() or not valid_profile_directory(choice):
+        raise ValueError("Invalid native Chrome Profile directory")
+    identity, root, _ = session_paths()
+    identity.mkdir(mode=0o700, exist_ok=True)
+    private_directory(identity)
+    if choice == "Default" and os.getenv("CACHE_RESTORE_STATE") == "miss":
+        # A confirmed miss may start an empty local Default. An unavailable or
+        # failed restore is never treated as proof that a chosen Profile exists.
+        for directory in (root, root / "browser-profile", root / "browser-profile" / choice):
+            directory.mkdir(mode=0o700, exist_ok=True)
+            private_directory(directory)
+    path = identity / "browser-profile-directory"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="ascii") as marker:
+        marker.write(choice + "\n")
 
 
 if __name__ == "__main__":
@@ -266,8 +320,14 @@ if __name__ == "__main__":
     try:
         if len(sys.argv) != 2:
             raise ValueError("invalid operation")
-        session_cache(sys.argv[1])
-    except (OSError, ValueError, subprocess.SubprocessError, tarfile.TarError):
+        if sys.argv[1] == "select":
+            select_profile()
+        else:
+            session_cache(sys.argv[1])
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError, tarfile.TarError):
         # No path names, Profile contents, command arguments or keys in logs.
-        print("::warning::Browser Cache operation failed; previous snapshot preserved")
+        if sys.argv[1:] == ["select"]:
+            print("::error::Use Default or Profile N to select a Chrome Profile")
+        else:
+            print("::warning::Browser Cache operation failed; previous snapshot preserved")
         sys.exit(1)

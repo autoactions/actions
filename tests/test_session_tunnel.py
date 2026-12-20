@@ -97,10 +97,10 @@ class NativeOpenListProofTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td)/"credentials"
             root.mkdir(mode=0o700)
-            origin="https://ubuntu.sessions.example.invalid"
+            origin="https://chrome.sessions.example.invalid"
             for name,value in (("origin",origin),("token","fixture")):
                 path=root/name;path.write_text(value+"\n");path.chmod(0o600)
-            self.assertEqual(tunnel.credential_origin(root,"ubuntu-browser"),origin)
-            with self.assertRaises(ValueError):tunnel.credential_origin(root,"chrome")
+            self.assertEqual(tunnel.credential_origin(root,"chrome"),origin)
+            with self.assertRaises(ValueError):tunnel.credential_origin(root,"code-server")
             (root/"token").chmod(0o644)
-            with self.assertRaises(ValueError):tunnel.credential_origin(root,"ubuntu")
+            with self.assertRaises(ValueError):tunnel.credential_origin(root,"chrome")

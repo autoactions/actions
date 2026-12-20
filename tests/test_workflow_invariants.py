@@ -119,14 +119,14 @@ class SessionWorkflowInvariants(unittest.TestCase):
         self.assertIn("continue-on-error: ${{ inputs.session_agent != 'rust-candidate' }}", windows)
         self.assertIn("inputs.session_agent == 'rust-candidate' && 12 || 2", windows)
 
-    def test_fixed_ubuntu_browser_fonts_before_ready(self):
+    def test_ubuntu_browser_reader_fonts_before_ready(self):
         ubuntu = (ROOT / ".github/workflows/ubuntu.yml").read_text()
-        start = ubuntu.index("      - name: Prepare Chinese fonts for fixed Ubuntu browser")
+        start = ubuntu.index("      - name: Prepare Chinese fonts for opted-in Ubuntu browser")
         end = ubuntu.index("      - name: Signed Ready", start)
         step = ubuntu[start:end]
         self.assertLess(ubuntu.index("github_action.py claim"), start)
         self.assertLess(end, ubuntu.index("Start optional reviewed Session RCA"))
-        self.assertIn("inputs.session_mode == 'fixed'", step)
+        self.assertIn("inputs.session_mode == 'fixed' || inputs.profile_directory != ''", step)
         self.assertIn("continue-on-error: true", step)
         self.assertIn("timeout-minutes: 2", step)
         self.assertIn("fc-list :lang=zh family", step)
@@ -146,13 +146,11 @@ class SessionWorkflowInvariants(unittest.TestCase):
                 self.assertIn("  contents: read", yml)
                 self.assertNotIn("contents: write", yml)
 
-    def test_only_ubuntu_reads_repository_idle_minutes(self):
-        ubuntu = (ROOT / ".github/workflows/ubuntu.yml").read_text()
-        self.assertIn("SESSION_IDLE_MINUTES: ${{ vars.SESSION_IDLE_MINUTES || '30' }}", ubuntu)
-        for name in ("windows", "chrome", "code-server", "openlist"):
+    def test_only_ubuntu_and_chrome_read_repository_idle_minutes(self):
+        for name in ("ubuntu", "chrome", "windows", "code-server", "openlist"):
             with self.subTest(name=name):
                 workflow = (ROOT / ".github/workflows" / (name + ".yml")).read_text()
-                self.assertNotIn("SESSION_IDLE_MINUTES", workflow)
+                self.assertEqual("SESSION_IDLE_MINUTES" in workflow, name in ("ubuntu", "chrome"))
 
     def test_session_claim_precedes_tailnet_and_protected_resources(self):
         """A manual GitHub dispatch can run without a D1 Attempt; it must not
@@ -260,8 +258,8 @@ class SessionWorkflowInvariants(unittest.TestCase):
         self.assertNotIn("--remote-debugging-port", chrome)
         self.assertNotIn("/shared-profile", chrome)
         self.assertNotIn("9222:9222", chrome)
-        self.assertNotIn("--env 'RESTART_APP=false'", chrome)
-        self.assertIn('RESTART_APP=false', (ROOT / '.github/scripts/ubuntu_browser_gui.py').read_text())
+        self.assertIn("--env 'RESTART_APP=false'", chrome)
+        self.assertIn("target=/opt/google/chrome,readonly", chrome)
         self.assertIn("--auth none", code)
         self.assertNotIn("--auth password", code)
         self.assertNotIn("SESSION_SERVICE_PASSWORD", code)
@@ -291,15 +289,17 @@ class SessionWorkflowInvariants(unittest.TestCase):
         self.assertNotIn("Complete the email one-time PIN gate", tunnel)
         self.assertNotIn('secrets.SESSION_SERVICE_PASSWORD', tunnel)
 
-    def test_ubuntu_gui_gate_has_no_email_or_detached_process_fallback(self):
-        tunnel = (ROOT / ".github/scripts/start-tunnel.sh").read_text()
-        workflow = (ROOT / ".github/workflows/ubuntu.yml").read_text()
-        self.assertIn("managed-serve", tunnel)
-        self.assertIn('wait -n "$pid" "$gate_pid"', tunnel)
-        self.assertIn("session-identity.json", workflow)
-        self.assertIn("web_session_gate.py", workflow)
-        self.assertNotIn("OWNER_EMAIL", workflow)
-        self.assertNotIn("--allowed-mail", tunnel)
+    def test_ubuntu_restores_only_and_chrome_verifies_its_saved_generation(self):
+        ubuntu = (ROOT / ".github/workflows/ubuntu.yml").read_text()
+        chrome = (ROOT / ".github/workflows/chrome.yml").read_text()
+        self.assertIn("actions/cache/restore@", ubuntu)
+        self.assertNotIn("actions/cache/save@", ubuntu)
+        self.assertNotIn("session_action.py tunnel", ubuntu)
+        self.assertNotIn("ubuntu_browser_gui", ubuntu)
+        self.assertIn("request-stop", (ROOT / ".github/scripts/session_idle.py").read_text())
+        self.assertLess(chrome.index("session_action.py hold"), chrome.index("actions/cache/save@"))
+        self.assertLess(chrome.index("actions/cache/save@"), chrome.index("lookup-only: true"))
+        self.assertIn("steps.browser_cache_verify.outputs.cache-hit", chrome)
 
     def test_windows_rdp_uses_existing_account_and_private_firewall(self):
         rdp = (ROOT / ".github/scripts/windows-rdp.ps1").read_text()
@@ -664,9 +664,18 @@ class SessionWorkflowInvariants(unittest.TestCase):
                 source = (ROOT / f".github/workflows/{name}.yml").read_text()
                 line = next(line for line in source.splitlines()
                             if line.startswith("  WORKFLOW_ACTION_INPUT_RULES: "))
-                self.assertEqual(json.loads(line.split(": ", 1)[1].strip("'")), {
-                    "duration_minutes": {"type": "integer", "minimum": 1, "maximum": 300},
-                })
+                rules = json.loads(line.split(": ", 1)[1].strip("'"))
+                self.assertEqual(rules.pop("duration_minutes"),
+                                 {"type": "integer", "minimum": 1, "maximum": 300})
+                if name == "ubuntu":
+                    import re
+                    selector = rules.pop("profile_directory")
+                    self.assertEqual(selector["maxLength"], 17)
+                    for value in ("Default", "Profile 1", "Profile 123456789"):
+                        self.assertIsNotNone(re.search(selector["pattern"], value))
+                    for value in ("Profile 00", "Profile 1\n", "../Default"):
+                        self.assertIsNone(re.search(selector["pattern"], value))
+                self.assertEqual(rules, {})
                 self.assertIn("      duration_minutes:\n        description: Session lifetime (minutes)\n        type: number\n        default: 300\n        required: false", source)
                 self.assertIn("timeout-minutes: 360", source)
 

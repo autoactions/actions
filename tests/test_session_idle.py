@@ -91,17 +91,15 @@ class SessionIdleTests(unittest.TestCase):
 
     def test_stop_request_blocks_busy_unknown_expired_and_deadline(self):
         self.fixed_stop_env()
-        for index, (agent, ssh, gui, age, end, reason) in enumerate([
-            ("busy", "clear", "clear", 0, 1300, "rca-busy"),
-            ("unknown", "clear", "clear", 0, 1300, "rca-unknown"),
-            (None, "clear", "clear", 0, 1300, "rca-unknown"),
-            ("idle", "busy", "clear", 0, 1300, "ssh-busy"),
-            ("idle", "unknown", "clear", 0, 1300, "ssh-unknown"),
-            ("idle", "clear", "busy", 0, 1300, "gui-busy"),
-            ("idle", "clear", "unknown", 0, 1300, "gui-unknown"),
-            ("idle", "clear", "clear", 31, 1300, "expired"),
-            ("idle", "clear", "clear", -1, 1300, "expired"),
-            ("idle", "clear", "clear", 0, 1060, "deadline"),
+        for index, (agent, ssh, age, end, reason) in enumerate([
+            ("busy", "clear", 0, 1300, "rca-busy"),
+            ("unknown", "clear", 0, 1300, "rca-unknown"),
+            (None, "clear", 0, 1300, "rca-unknown"),
+            ("idle", "busy", 0, 1300, "ssh-busy"),
+            ("idle", "unknown", 0, 1300, "ssh-unknown"),
+            ("idle", "clear", 31, 1300, "expired"),
+            ("idle", "clear", -1, 1300, "expired"),
+            ("idle", "clear", 0, 1060, "deadline"),
         ]):
             with self.subTest(reason=reason):
                 rid = f"case-{index}"
@@ -113,7 +111,6 @@ class SessionIdleTests(unittest.TestCase):
                      mock.patch.object(idle, "read_agent", return_value=None if agent is None else {
                          "state": agent, "last_activity_ms": None}), \
                      mock.patch.object(idle, "ssh_state", return_value=ssh), \
-                     mock.patch.object(idle, "gui_operation", return_value=gui), \
                      mock.patch.object(idle, "prepare_idle_stop") as stop:
                     self.assertEqual(idle.hold_until(end, 1000000), "deadline")
                     stop.assert_not_called()
@@ -287,61 +284,9 @@ class SessionIdleTests(unittest.TestCase):
              mock.patch.object(idle,'prepare_idle_stop') as stopping:
             self.assertEqual(idle.hold_until(1020,1000*1000),'deadline')
             stopping.assert_not_called()
-    def test_gui_client_disconnect_starts_fresh_idle_window(self):
-        clock = Clock(1000)
-        for state in ("busy", "unknown"):
-            clock.now = 1000
-            with mock.patch.object(idle.time, "time", clock.time), mock.patch.object(idle.time, "sleep", clock.sleep), \
-                 mock.patch.object(idle, "read_agent", return_value={"state":"idle","last_activity_ms":None}), \
-                 mock.patch.object(idle, "ssh_state", return_value="clear"), \
-                 mock.patch.object(idle, "gui_operation", side_effect=lambda _:state if clock.now<1600 else "clear"), \
-                 mock.patch.object(idle, "prepare_idle_stop", return_value=True):
-                self.assertEqual(idle.hold_until(5000,1000000),"idle")
-                self.assertEqual(clock.now,3400)
 
-    def test_gui_freeze_busy_preserves_access_and_releases_gate(self):
-        with mock.patch.object(idle, "gui_present", return_value=True), \
-             mock.patch.object(idle, "exchange", side_effect=["ready","released"]) as exchange, \
-             mock.patch.object(idle, "read_agent", return_value={"state":"idle","last_activity_ms":None}), \
-             mock.patch.object(idle, "gui_operation", side_effect=["busy","clear"]) as gui, \
-             mock.patch.object(idle, "close_browser_access") as close:
-            self.assertFalse(idle.prepare_idle_stop(1000,2000000,False))
-            self.assertEqual([call.args[0] for call in exchange.call_args_list],["browser-freeze","release"])
-            self.assertEqual([call.args[0] for call in gui.call_args_list],["freeze","release"])
-            close.assert_not_called()
 
-    def test_gui_stop_freezes_all_ingress_before_close_and_seal(self):
-        events=[]
-        def exchange(command):
-            events.append(command)
-            return {"browser-freeze":"ready","snapshot-freeze":"ready","verify-frozen":"ready"}[command]
-        with mock.patch.object(idle, "gui_present", return_value=True), \
-             mock.patch.object(idle, "exchange", side_effect=exchange), \
-             mock.patch.object(idle, "read_agent", return_value={"state":"idle","last_activity_ms":None}), \
-             mock.patch.object(idle, "gui_operation", side_effect=lambda cmd:events.append(cmd) or "clear"), \
-             mock.patch.object(idle, "stop_ssh_ingress", side_effect=lambda:events.append("ssh-freeze") or True), \
-             mock.patch.object(idle, "ssh_state", return_value="clear"), \
-             mock.patch.object(idle, "close_browser_access", side_effect=lambda:events.append("close") or True):
-            self.assertTrue(idle.prepare_idle_stop(1000,2000000,False))
-            self.assertEqual(events,["browser-freeze","freeze","ssh-freeze","connection_state","close","snapshot-freeze","verify-frozen","connection_state","stop"])
 
-    def test_gui_close_failure_does_not_authorize_normal_stop(self):
-        events=[]
-        def exchange(command):
-            events.append(command)
-            return {"browser-freeze":"ready","browser-close":"failed",
-                    "snapshot-freeze":"ready","verify-frozen":"ready","release":"released"}[command]
-        with mock.patch.object(idle, "gui_present", return_value=True), \
-             mock.patch.object(idle, "exchange", side_effect=exchange), \
-             mock.patch.object(idle, "read_agent", return_value={"state":"idle","last_activity_ms":None}), \
-             mock.patch.object(idle, "gui_operation", side_effect=lambda cmd:events.append(cmd) or "clear"), \
-             mock.patch.object(idle, "stop_ssh_ingress", return_value=True), \
-             mock.patch.object(idle, "restore_ssh_ingress", return_value=True), \
-             mock.patch.object(idle, "ssh_state", return_value="clear"):
-            self.assertFalse(idle.prepare_idle_stop(1000,2000000,False,snapshot=True))
-            self.assertNotIn("snapshot-freeze",events)
-            self.assertNotIn("stop",events)
-            self.assertIn("release",events)
 
     def test_authenticated_ssh_resets_window_after_disconnect(self):
         clock=Clock(1000)
@@ -387,30 +332,7 @@ class SessionIdleTests(unittest.TestCase):
             exchange.assert_called_with("release")
             stop.assert_not_called()
 
-    def test_snapshot_budget_applies_only_to_fixed_session_with_browser(self):
-        import tempfile
-        for enabled, hostname, has_profile, expected in [
-            ("1","session-ubuntu",True,"snapshot"),
-            ("1","temporary",True,"deadline"),
-            ("0","session-ubuntu",True,"deadline"),
-            ("1","session-ubuntu",False,"deadline"),
-        ]:
-            with self.subTest(enabled=enabled, hostname=hostname, has_profile=has_profile), tempfile.TemporaryDirectory() as root:
-                if has_profile:
-                    (Path(root)/"session-rca"/"browser-data"/"browser-profile").mkdir(parents=True)
-                clock = Clock(1000)
-                with mock.patch.dict(os.environ, {"RUNNER_TEMP":root, "SESSION_BROWSER_CACHE_READY":enabled,
-                                "SESSION_TAILSCALE_HOSTNAME":hostname, "SESSION_IDLE_MINUTES":"30"}), \
-                     mock.patch.object(idle.time,"time",clock.time), mock.patch.object(idle.time,"sleep",clock.sleep), \
-                     mock.patch.object(idle,"known_bootstrap_failure",return_value=False), \
-                     mock.patch.object(idle,"read_agent",return_value={"state":"busy","last_activity_ms":1000000}), \
-                     mock.patch.object(idle,"ssh_state",return_value="clear"), \
-                     mock.patch.object(idle,"prepare_idle_stop",return_value=True) as stopping:
-                    self.assertEqual(idle.hold_until(1120,1000000),expected)
-                    if expected == "snapshot":
-                        stopping.assert_called_once_with(1000000,1060000,False,snapshot=True)
-                    else:
-                        stopping.assert_not_called()
+
     def test_ssh_session_classification_including_no_tty_and_unauthenticated(self):
         import getpass
         user=getpass.getuser()

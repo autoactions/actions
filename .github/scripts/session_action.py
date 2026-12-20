@@ -49,7 +49,7 @@ def assert_ready():
 def prepare_tunnel_credentials():
     """Read only the connector credential for the current claimed Session."""
     service = os.getenv("GITHUB_WORKFLOW", "")
-    if service not in ("chrome", "code-server", "openlist", "ubuntu"):
+    if service not in ("chrome", "code-server", "openlist"):
         raise action.SafeProtocolError("tunnel_service_invalid")
     attempt, audience, claim = action.configuration()
     duration = session_duration_minutes()
@@ -144,9 +144,16 @@ def start():
     # Validate the first-step marker and the effective duration before Claim.
     recorded_start()
     session_duration_minutes()
-    if os.getenv("GITHUB_WORKFLOW") == "ubuntu":
+    if os.getenv("GITHUB_WORKFLOW") in ("ubuntu", "chrome"):
         from session_idle import idle_timeout_ms
         idle_timeout_ms()  # Reject invalid repository settings before Claim.
+
+    if os.getenv("GITHUB_WORKFLOW") == "ubuntu":
+        choice = os.getenv("SESSION_BROWSER_PROFILE_DIRECTORY", "")
+        if choice:
+            from session_browser_cache import ubuntu_profile_reader, valid_profile_directory
+            if not ubuntu_profile_reader() or not valid_profile_directory(choice):
+                raise action.SafeProtocolError("invalid_ubuntu_profile_directory")
 
 
 def mark_ready():
@@ -183,17 +190,19 @@ def session_deadline():
 def hold():
     end = session_deadline()
     print("Session bounded hold started; GitHub Job timeout remains authoritative")
+    if os.getenv("GITHUB_WORKFLOW") == "chrome":
+        if not action.reviewed_runner("chrome"):
+            raise ValueError("unreviewed Chrome Session")
+        from session_chrome import hold as chrome_hold
+        from session_idle import idle_timeout_ms
+        chrome_hold(end, idle_timeout_ms() / 1000)
+        return
     if os.getenv("GITHUB_WORKFLOW") == "ubuntu":
         from session_idle import hold_until
         ready = ready_timestamp()
         if action.reviewed_runner() and ready is not None:
             outcome = hold_until(end, ready * 1000)
             if outcome in ("idle", "snapshot", "requested"):
-                if os.getenv("SESSION_BROWSER_CACHE_READY") == "1":
-                    from session_idle import exchange, ssh_state
-                    if exchange("verify-frozen") == "ready" and ssh_state(final=True) == "clear":
-                        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-                            output.write("browser_snapshot=1\n")
                 print(f"Ubuntu Session confirmed normal stop ({outcome}); normal cleanup follows")
                 return
     while time.time() < end:

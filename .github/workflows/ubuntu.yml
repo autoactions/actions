@@ -45,14 +45,20 @@ on:
         default: release
         required: false
 
+      profile_directory:
+        description: Native Chrome directory (Default or Profile N); opts a temporary Ubuntu into read-only consumption
+        type: string
+        required: false
+
 env:
   WORKFLOW_ACTION_PUBLIC: "true"
   WORKFLOW_ACTION_TYPE: session
-  WORKFLOW_ACTION_INPUT_RULES: '{"duration_minutes":{"type":"integer","minimum":1,"maximum":300}}'
+  WORKFLOW_ACTION_INPUT_RULES: '{"duration_minutes":{"type":"integer","minimum":1,"maximum":300},"profile_directory":{"pattern":"^(?:Default|Profile [1-9][0-9]{0,8})(?![\\s\\S])","maxLength":17}}'
   WORKFLOW_ACTION_OUTPUT_KIND: tailnet
 
 permissions:
   contents: read
+  actions: read
   id-token: write
 
 jobs:
@@ -66,6 +72,7 @@ jobs:
       WORKFLOW_ACTION_CLAIM_URL: ${{ vars.WORKFLOW_ACTION_CLAIM_URL }}
       DURATION_MINUTES: ${{ inputs.duration_mode == 'repository' && (vars.SESSION_DURATION_MINUTES || '300') || inputs.duration_minutes }}
       SESSION_IDLE_MINUTES: ${{ vars.SESSION_IDLE_MINUTES || '30' }}
+      SESSION_BROWSER_PROFILE_DIRECTORY: ${{ inputs.profile_directory }}
       SESSION_RCA_AGENT: ${{ inputs.session_agent || 'release' }}
       SESSION_TAILSCALE_HOSTNAME: ${{ inputs.session_mode == 'fixed' && 'session-ubuntu' || format('sa-{0}-a{1}', github.run_id, github.run_attempt) }}
     steps:
@@ -84,9 +91,9 @@ jobs:
       - name: Begin optional Ubuntu CLI installation without Secrets
         continue-on-error: true
         run: python3 .github/scripts/session_cli_prepare.py start
-      - name: Prepare fixed Ubuntu browser Cache
+      - name: Prepare Ubuntu read-only browser Cache
         id: browser_cache
-        if: ${{ inputs.session_mode == 'fixed' }}
+        if: ${{ inputs.session_mode == 'fixed' || inputs.profile_directory != '' }}
         continue-on-error: true
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
@@ -110,8 +117,15 @@ jobs:
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
           SESSION_CACHE_KEY: ${{ secrets.SESSION_CACHE_KEY }}
+          CACHE_RESTORE_TOKEN: ${{ github.token }}
+          CACHE_RESTORE_MATCHED_KEY: ${{ steps.browser_cache_download.outputs.cache-matched-key }}
           CACHE_RESTORE_OUTCOME: ${{ steps.browser_cache_download.outcome }}
         run: python3 .github/scripts/session_browser_cache.py restore
+      - name: Select a requested native Chrome Profile
+        if: ${{ inputs.profile_directory != '' }}
+        env:
+          CACHE_RESTORE_STATE: ${{ steps.browser_cache_restore.outputs.restore_state }}
+        run: python3 .github/scripts/session_browser_cache.py select
       - name: Join private Tailnet (ephemeral OIDC identity)
         id: tailnet_join
         uses: tailscale/github-action@99a8333667fff04fdd6cffb46dfd409f8329a7bf
@@ -150,8 +164,8 @@ jobs:
         env:
           SESSION_SYSTEM_PASSWORD: ${{ secrets.SESSION_SYSTEM_PASSWORD }}
         run: bash .github/scripts/ubuntu-ssh.sh
-      - name: Prepare Chinese fonts for fixed Ubuntu browser
-        if: ${{ inputs.session_mode == 'fixed' }}
+      - name: Prepare Chinese fonts for opted-in Ubuntu browser
+        if: ${{ inputs.session_mode == 'fixed' || inputs.profile_directory != '' }}
         continue-on-error: true
         timeout-minutes: 2
         shell: bash
@@ -163,7 +177,7 @@ jobs:
           test -n "$(fc-list :lang=zh family)"
       - name: Signed Ready after private SSH is configured
         run: python3 .github/scripts/session_action.py ready
-      - name: Stage fixed Ubuntu manual browser helper
+      - name: Stage fixed Ubuntu normal-stop helper
         if: ${{ inputs.session_mode == 'fixed' }}
         continue-on-error: true
         shell: bash
@@ -171,12 +185,7 @@ jobs:
           set -euo pipefail
           umask 077
           install -d -m 700 "$RUNNER_TEMP/session-rca" "$RUNNER_TEMP/session-rca/browser-gui-tools"
-          install -m 600 .github/scripts/{ubuntu_browser_gui.py,start-chrome.sh,start-tunnel.sh,tunnel-diagnostics.py,session_idle.py,github_action.py,web_session_gate.py,session_tunnel.py} "$RUNNER_TEMP/session-rca/browser-gui-tools/"
-          PYTHONPATH=.github/scripts python3 -c 'import json,os; from session_action import recorded_start,session_duration_minutes; print(json.dumps(dict(attempt_id=os.environ["ATTEMPT_ID"],run_id=int(os.environ["GITHUB_RUN_ID"]),run_attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]),deadline=recorded_start()+60*session_duration_minutes())))' > "$RUNNER_TEMP/session-rca/browser-gui-tools/session-identity.json"
-      - name: Prepare fixed Ubuntu browser Tunnel credential
-        if: ${{ inputs.session_mode == 'fixed' }}
-        continue-on-error: true
-        run: python3 .github/scripts/session_action.py tunnel
+          install -m 600 .github/scripts/{session_idle.py,github_action.py} "$RUNNER_TEMP/session-rca/browser-gui-tools/"
       - name: Start optional reviewed Session RCA after signed Ready
         id: rca_bootstrap
         continue-on-error: true
@@ -190,33 +199,7 @@ jobs:
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
           SESSION_RCA_OUTCOME: ${{ steps.rca_bootstrap.outcome }}
-          SESSION_BROWSER_CACHE_READY: ${{ steps.browser_cache_restore.outputs.can_save }}
         run: python3 .github/scripts/session_action.py hold
-      - name: Seal normally closed browser Profile
-        id: browser_cache_seal
-        if: ${{ success() && steps.browser_cache_restore.outputs.can_save == '1' && steps.session_hold.outputs.browser_snapshot == '1' }}
-        continue-on-error: true
-        timeout-minutes: 1
-        env:
-          RUNNER_ENVIRONMENT: ${{ runner.environment }}
-          SESSION_CACHE_KEY: ${{ secrets.SESSION_CACHE_KEY }}
-        run: python3 .github/scripts/session_browser_cache.py save
-      - name: Save encrypted browser Cache
-        if: ${{ success() && steps.browser_cache_seal.outputs.saved == '1' }}
-        continue-on-error: true
-        timeout-minutes: 1
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: ${{ runner.temp }}/session-browser-cache/profile.enc
-          key: ${{ steps.browser_cache.outputs.key }}
-      - name: Clean up fixed Ubuntu manual browser
-        if: ${{ always() && inputs.session_mode == 'fixed' }}
-        continue-on-error: true
-        timeout-minutes: 1
-        shell: bash
-        run: |
-          trap 'rm -rf "$RUNNER_TEMP/session-tunnel-credentials"' EXIT
-          python3 .github/scripts/ubuntu_browser_gui.py stop
       - name: Remove optional Ubuntu CLI credentials
         if: always()
         continue-on-error: true

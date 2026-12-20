@@ -18,8 +18,8 @@ TUNNEL_KILL_TIMEOUT_MS = 3000
 
 
 def valid_origin(origin, service):
-    name = "ubuntu" if service == "ubuntu-browser" else service
-    return (name in ("ubuntu", "chrome", "code-server", "openlist") and
+    name = service
+    return (name in ("chrome", "code-server", "openlist") and
             isinstance(origin, str) and len(origin) <= 180 and
             re.fullmatch(r"https://" + re.escape(name) +
                          r"\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", origin) is not None
