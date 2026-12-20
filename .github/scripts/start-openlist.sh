@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-reset_admin=false
 task_runtime=false
 cloud_download=false
 case "${1:-}" in
   '') test "$#" -eq 0 ;;
-  --reset-admin) test "$#" -eq 1; reset_admin=true ;;
   --task-runtime) test "$#" -eq 1; task_runtime=true ;;
   --cloud-download) test "$#" -eq 1; task_runtime=true; if [[ "${CLOUD_TOOL:-aria2}" == aria2 ]]; then cloud_download=true; fi ;;
   *) echo 'Unsupported OpenList startup mode' >&2; exit 1 ;;
@@ -18,7 +16,7 @@ if [[ -z "${SESSION_SERVICE_PASSWORD:-}" ||
   echo 'SESSION_SERVICE_PASSWORD must be a non-empty single-line password' >&2
   exit 1
 fi
-# Sessions and admin recovery require an existing PostgreSQL schema.
+# OpenList Sessions and Tasks require an existing PostgreSQL schema.
 umask 077
 startup_started=$SECONDS
 mkdir -p "$RUNNER_TEMP/openlist-data"
@@ -129,7 +127,7 @@ unset OPENLIST_DATABASE_URI
 export OPENLIST_ADMIN_PASSWORD="$SESSION_SERVICE_PASSWORD"
 unset SESSION_SERVICE_PASSWORD
 
-# Pin the OpenList image for service and explicit administrator recovery.
+# Pin the OpenList image for the service.
 image='openlistteam/openlist@sha256:3d6df7eac92fd35909672fb2acab1db17e8d66bcb13abfdc12ad479de2928b41'
 mount="type=bind,source=$RUNNER_TEMP/openlist-data,target=/opt/openlist/data"
 # Explicit acquisition separates image cold-pull time from database bootstrap.
@@ -142,21 +140,7 @@ if ! docker image inspect "$image" >/dev/null 2>&1; then
   fi
 fi
 printf 'OpenList pinned image acquisition: %ds\n' "$((SECONDS - image_started))"
-# Existing persistent PostgreSQL admin passwords are never changed by a Session.
-# Password recovery is explicit; the reset workflow serializes against Sessions.
-if [[ "$reset_admin" == true ]]; then
-  admin_started=$SECONDS
-  # The official CLI bootstraps PostgreSQL; suppress all diagnostics containing Secrets.
-  if ! docker run --rm --user "$(id -u):$(id -g)" \
-      --mount "$mount" --env OPENLIST_ADMIN_PASSWORD \
-      --entrypoint /bin/sh "$image" -c \
-      './openlist admin set "$OPENLIST_ADMIN_PASSWORD" >/dev/null 2>&1' \
-      >/dev/null 2>&1; then
-    echo 'OpenList admin password reset failed' >&2
-    exit 1
-  fi
-  printf 'OpenList one-time admin password reset: %ds\n' "$((SECONDS - admin_started))"
-fi
+# Existing persistent PostgreSQL admin passwords are never changed by startup.
 service_started=$SECONDS
 
 if [[ "$task_runtime" == true ]]; then

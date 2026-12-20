@@ -63,7 +63,6 @@ reject() {
 }
 count_tables() { db "SELECT count(*) FROM pg_tables WHERE schemaname='public'"; }
 reject empty_or_incomplete_schema
-reject empty_or_incomplete_schema --reset-admin
 test "$(count_tables)" = 0
 db 'CREATE TABLE public.unrelated_ci_guard (id int)'
 reject unexpected_objects
@@ -166,10 +165,19 @@ test "$(count_tables)" = 8
 test "$(db 'SELECT count(*) FROM public.x_users')" = "$users"
 test "$(db 'SELECT count(*) FROM public.x_setting_items')" = "$settings"
 check_migrated
+runtime_image="$(command docker inspect --format '{{.Config.Image}}' session-openlist)"
 command docker rm -f session-openlist >/dev/null
 rm -f "$cfg/config.json"
+# Native CLI recovery is deliberately outside normal startup. Use the actual
+# current runtime image, not the older image that bootstrapped the fixture.
 export SESSION_SERVICE_PASSWORD='ci-openlist-recovered-password'
-bash .github/scripts/start-openlist.sh --reset-admin
+python3 .github/scripts/openlist-db-config.py "$cfg/config.json"
+docker run --rm --user "$(id -u):$(id -g)" \
+  --mount "type=bind,source=$cfg,target=/opt/openlist/data" \
+  --env "OPENLIST_ADMIN_PASSWORD=$SESSION_SERVICE_PASSWORD" --entrypoint /bin/sh "$runtime_image" \
+  -c './openlist admin set "$OPENLIST_ADMIN_PASSWORD"' >"$tmp/recovery.log" 2>&1
+rm -f "$cfg/config.json"
+bash .github/scripts/start-openlist.sh
 test "$(db 'SELECT count(*) FROM public.x_users')" = "$users"
 test "$(count_tables)" = 8
 check_migrated

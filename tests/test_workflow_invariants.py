@@ -588,10 +588,8 @@ class SessionWorkflowInvariants(unittest.TestCase):
         start = (ROOT / ".github/scripts/start-openlist.sh").read_text()
         self.assertIn("OPENLIST_DATABASE_URI", start)
         self.assertIn("openlist-db-config.py", start)
-        self.assertIn("openlist admin set", start)
         self.assertIn('PGSSLROOTCERT="system"', start)
         self.assertIn("unset OPENLIST_DATABASE_URI", start)
-        self.assertIn("OpenList admin password reset failed", start)
         self.assertNotIn("sqlite3", start)
         workflow = (ROOT / ".github/workflows/openlist.yml").read_text()
         self.assertIn("OPENLIST_DATABASE_URI: ${{ secrets.OPENLIST_DATABASE_URI }}", workflow)
@@ -607,16 +605,13 @@ class SessionWorkflowInvariants(unittest.TestCase):
         self.assertIn('result.get("code") == 200', startup)
         self.assertIn('get("token")', startup)
         self.assertIn('OpenList admin login verification failed', startup)
-        # The upstream admin set command bootstraps the DB itself; avoid a redundant
-        # full OpenList initialization while preserving login verification.
-        self.assertEqual(startup.count('./openlist admin set'), 1)
+        self.assertNotIn("./openlist admin set", startup)
         self.assertNotIn('./openlist admin >/dev/null', startup)
         self.assertIn('OpenList total local startup:', startup)
         self.assertIn('OpenList config and PostgreSQL preflight:', startup)
         self.assertIn('OpenList pinned image acquisition:', startup)
         self.assertIn('docker image inspect "$image"', startup)
         self.assertIn('docker pull --quiet "$image"', startup)
-        self.assertIn('OpenList one-time admin password reset:', startup)
         self.assertIn('OpenList service and admin login:', startup)
 
     def test_openlist_task_runtime_reuses_login_and_disables_only_task_recovery(self):
@@ -720,42 +715,15 @@ class SessionWorkflowInvariants(unittest.TestCase):
         self.assertIn("default: aria2", source)
         self.assertNotIn('"tool"', rules_line)
 
-    def test_openlist_password_reset_requires_explicit_manual_recovery(self):
+    def test_openlist_startup_preserves_persistent_database_and_serialization(self):
         startup = (ROOT / ".github/scripts/start-openlist.sh").read_text()
         session = (ROOT / ".github/workflows/openlist.yml").read_text()
-        reset = (ROOT / ".github/workflows/openlist-admin-reset.yml").read_text()
-        self.assertIn("reset_admin=false", startup)
-        self.assertIn("--reset-admin)", startup)
-        self.assertIn('if [[ "$reset_admin" == true ]]; then', startup)
+        self.assertNotIn("./openlist admin set", startup)
         self.assertNotIn("--initialize-empty", startup)
         self.assertNotIn("OPENLIST_INIT_EXPECTED_HOST", startup)
         self.assertNotIn("initialization_requires_empty_schema", startup)
-        self.assertEqual(startup.count("./openlist admin set"), 1)
-        self.assertLess(startup.index('if [[ "$reset_admin" == true ]]'),
-                        startup.index("./openlist admin set"))
         self.assertIn("OpenList admin login verification failed", startup)
         self.assertIn("group: openlist-persistent-database\n      cancel-in-progress: false\n      queue: max", session)
-        self.assertIn("group: openlist-persistent-database\n      cancel-in-progress: false\n      queue: max", reset)
-        self.assertIn('cancel-in-progress: false', session)
-        self.assertIn('cancel-in-progress: false', reset)
-        self.assertIn("  workflow_dispatch:", reset)
-        self.assertNotIn("  push:", reset)
-        self.assertNotIn("  schedule:", reset)
-        self.assertIn("CONFIRM: ${{ inputs.confirm }}", reset)
-        self.assertIn("refs/heads/main", reset)
-        self.assertIn("'RESET_OPENLIST_ADMIN'", reset)
-        self.assertLess(reset.index("Confirm explicit main-branch"),
-                        reset.index("Reset persistent OpenList"))
-        self.assertIn("secrets.SESSION_SERVICE_PASSWORD", reset)
-        self.assertIn("secrets.OPENLIST_DATABASE_URI", reset)
-        self.assertNotIn("secrets.OPENLIST_DATABASE_CA", reset)
-        self.assertIn("bash .github/scripts/start-openlist.sh --reset-admin", reset)
-        self.assertNotIn("INITIALIZE_OPENLIST_POSTGRES", reset)
-        self.assertNotIn("OPENLIST_INIT_EXPECTED_HOST", reset)
-        self.assertNotIn("--initialize-empty", reset)
-        self.assertIn("if: always()", reset)
-        self.assertNotIn("id-token: write", reset)
-        self.assertNotIn("start-tunnel.sh", reset)
 
     def test_task_cannot_execute_before_a_signed_claim(self):
         text = (ROOT / ".github/workflows/verify-action.yml").read_text()
