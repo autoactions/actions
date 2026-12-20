@@ -23,7 +23,7 @@ import urllib.parse
 import urllib.request
 
 BROKER = "https://rca.lirtual.dpdns.org/web-session"
-ORIGIN = re.compile(r"https://(?:chrome|code-server|ubuntu)\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
+ORIGIN = re.compile(r"https://(?:chrome|code-server)\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
 ATTEMPT = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 RANDOM = re.compile(r"[A-Za-z0-9_-]{43}")
 STATE_COOKIE = "__Host-session-state"
@@ -410,28 +410,15 @@ def probe_local(port, host):
         connection.close()
 
 
-def private_port(root, name):
-    raw = (root / name).read_text(encoding="ascii").strip()
-    if not raw.isdecimal() or not 1 <= int(raw) <= 65535:
-        raise ValueError("invalid private port")
-    return int(raw)
-
-
-def gate_port(root):
-    return private_port(root, "port") if (root / "service").read_text(encoding="ascii").strip() == "ubuntu-browser" else GATE_PORT
-
-
 def backend_port(root):
     service = (root / "service").read_text(encoding="ascii").strip()
-    if service == "ubuntu-browser":
-        return private_port(root, "backend-port")
     if service not in BACKENDS:
         raise ValueError("unknown gate service")
     return BACKENDS[service]
 
 def check_local(root):
     origin = stored_origin(root)
-    if not origin or not (root / "ready").is_file() or probe_local(gate_port(root), origin[8:]) != (302, "/_session/login"):
+    if not origin or not (root / "ready").is_file() or probe_local(GATE_PORT, origin[8:]) != (302, "/_session/login"):
         raise ValueError("gate not ready")
     port = backend_port(root)
     if probe_local(port, f"127.0.0.1:{port}")[0] != 200:
@@ -477,8 +464,7 @@ def serve(root, attempt, run_id, run_attempt, deadline):
     if not time.time() < deadline <= time.time() + 300 * 60:
         raise ValueError("invalid gate deadline")
     gate = Gate(attempt, run_id, run_attempt, deadline, lambda: stored_origin(root))
-    managed = (root / "service").read_text(encoding="ascii").strip() == "ubuntu-browser"
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0 if managed else AUTH_PORT), Handler)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", AUTH_PORT), Handler)
     server.daemon_threads = True
     server.gate = gate
     process = None
@@ -488,13 +474,10 @@ def serve(root, attempt, run_id, run_attempt, deadline):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        # Named Tunnel maps the outer gate to one fixed loopback port. Only
-        # Ubuntu backend and private auth listener remain dynamically allocated.
         port = GATE_PORT
         instance = secrets.token_hex(16)
         (root / "instance").write_text(instance, encoding="ascii")
-        config = (proxy_config(port, server.server_port, backend_port(root), instance) if managed
-                  else proxy_config(backend_port=backend_port(root), instance=instance))
+        config = proxy_config(backend_port=backend_port(root), instance=instance)
         (root / "nginx.conf").write_text(config, encoding="ascii")
         command = ["/usr/sbin/nginx", "-p", str(root) + "/", "-c", "nginx.conf"]
         subprocess.run(command + ["-t"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
@@ -511,8 +494,6 @@ def serve(root, attempt, run_id, run_attempt, deadline):
             time.sleep(.1)
         else:
             raise ValueError("proxy readiness failed")
-        if managed:
-            (root / "port").write_text(str(port), encoding="ascii")
         (root / "ready").touch(mode=0o600)
         while time.time() < gate.deadline and not stop.wait(.25):
             if process.poll() is not None:
@@ -530,26 +511,6 @@ def serve(root, attempt, run_id, run_attempt, deadline):
         server.shutdown()
         server.server_close()
         print("Web Session redeem outcome: " + gate.last_redeem_result, flush=True)
-
-
-def managed_serve(root):
-    # RCA owns this child in the same process group as the Tunnel.
-    if os.environ.get("SESSION_SERVICE") != "ubuntu-browser":
-        raise ValueError("invalid managed gate service")
-    attempt = os.environ["ATTEMPT_ID"]
-    run_id = int(os.environ["GITHUB_RUN_ID"])
-    run_attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
-    deadline = int(os.environ["SESSION_BROWSER_PARENT_DEADLINE"])
-    port = int(os.environ["SESSION_BROWSER_GUI_PORT"])
-    if not 1 <= port <= 65535 or not ATTEMPT.fullmatch(attempt) or min(run_id, run_attempt) <= 0:
-        raise ValueError("invalid managed gate identity")
-    if not time.time() < deadline <= time.time() + 300 * 60:
-        raise ValueError("invalid managed gate deadline")
-    os.umask(0o077)
-    root.mkdir(mode=0o700)
-    (root / "service").write_text("ubuntu-browser", encoding="ascii")
-    (root / "backend-port").write_text(str(port), encoding="ascii")
-    serve(root, attempt, run_id, run_attempt, deadline)
 
 
 def start(root):
@@ -719,8 +680,6 @@ def main():
     root = gate_root()
     if command == ["start"]:
         start(root)
-    elif command == ["managed-serve"]:
-        managed_serve(root)
     elif command == ["check-local"]:
         check_local(root)
     elif command == ["check-public"]:
