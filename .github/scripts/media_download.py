@@ -31,6 +31,10 @@ _COMPONENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 class MediaError(ValueError):
     """Whitelisted failure code; never include raw downloader output or a URL."""
 
+    def __init__(self, code, *, separate_audio_unattempted=False):
+        super().__init__(code)
+        self.separate_audio_unattempted = separate_audio_unattempted
+
 
 def validate_source_url(value, resolve=True):
     # Public input admission happens before dispatch and again in the Task.
@@ -87,9 +91,20 @@ def _run(argv, remaining, runner, *, download=False):
         if not download:
             raise MediaError("MEDIA_UNVERIFIED")
         diagnostic = (result.stderr or b"").lower()
-        if any(marker in diagnostic for marker in (b"drm", b"log in", b"sign in",
-                                                   b"http error 401", b"http error 403")):
-            raise MediaError("SOURCE_ACCESS_DENIED")
+        restricted = any(marker in diagnostic for marker in
+                         (b"drm", b"log in", b"sign in", b"http error 401"))
+        if restricted or b"http error 403" in diagnostic:
+            # yt-dlp prints this for an asset transfer, not a denied source page.
+            transfer_denied = not restricted and any(
+                line.startswith(b"error: unable to download video data: http error 403:")
+                for line in diagnostic.splitlines()
+            )
+            raise MediaError(
+                "SOURCE_ACCESS_DENIED",
+                separate_audio_unattempted=(transfer_denied and
+                                             b"no space left on device" not in diagnostic and
+                                             _separate_audio_unattempted(result.stdout or b"")),
+            )
         if b"unsupported url" in diagnostic or b"only downloadable as a playlist" in diagnostic:
             raise MediaError("SOURCE_NOT_SUPPORTED")
         if b"no space left on device" in diagnostic:
@@ -164,7 +179,7 @@ def _tool_args(ytdlp, stage, source_file):
             "!playlist & !is_live & !has_drm & availability!~=?^(private|premium_only|subscriber_only|needs_auth)$",
             "--abort-on-unavailable-fragments",
             "--no-simulate", "--print",
-            "before_dl:META:%(.{title,duration,acodec,requested_subtitles})j",
+            "before_dl:META:%(.{title,duration,vcodec,acodec,requested_subtitles})j",
             "--paths", str(stage), "--output", "source.%(ext)s", "--batch-file", str(source_file)]
 
 
@@ -243,6 +258,18 @@ def _has_audio_only_format(raw, label):
     )
 
 
+def _separate_audio_unattempted(raw):
+    # A single video-bearing selection did not request the available audio-only
+    # rendition. A merged or unconfirmed selection could already have denied it.
+    try:
+        vcodec = _one_meta(raw).get("vcodec")
+        return (isinstance(vcodec, str) and vcodec not in {"none", "NA"} and
+                _entry_lines(raw, "SELECTED") == [[]] and
+                _has_audio_only_format(raw, "AVAILABLE"))
+    except MediaError:
+        return False
+
+
 def _native_audio(stage, source_file, ytdlp, ffmpeg, ffprobe, runner, remaining):
     independent = stage / "independent"
     try:
@@ -267,7 +294,8 @@ def _media_products(stage, output, source_file, source_url, kinds, ytdlp, ffmpeg
         file, streams, meta, raw = _acquire_av(stage, source_file, selection, ytdlp, ffmpeg,
                                                ffprobe, runner, remaining, compare_audio=combined)
     except MediaError as error:
-        if not combined or str(error) not in {"MEDIA_DOWNLOAD_FAILED", "MEDIA_UNVERIFIED"}:
+        if not combined or (str(error) not in {"MEDIA_DOWNLOAD_FAILED", "MEDIA_UNVERIFIED"}
+                            and not error.separate_audio_unattempted):
             raise
         # A failed video transfer or verification cannot invalidate an
         # independent audio-only stream. Do not retry the video's format.
