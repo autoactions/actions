@@ -224,7 +224,8 @@ def _media_products(stage, output, source_file, source_url, kinds, ytdlp, ffmpeg
         "bv*+ba/b/bv*" if "video" in kinds else "ba/b"
     )
     raw = _run(_tool_args(ytdlp, stage, source_file) +
-               ["--format", selection, "--print", "after_move:FILE:%(filepath)j"],
+               ["--format", selection, "--postprocessor-args",
+                "Merger+ffmpeg_o:-fflags +bitexact", "--print", "after_move:FILE:%(filepath)j"],
                remaining, runner, download=True)
     meta = _one_meta(raw)
     file = _selected_file(raw, stage)
@@ -252,7 +253,8 @@ def _media_products(stage, output, source_file, source_url, kinds, ytdlp, ffmpeg
             if has_video or sum(s.get("codec_type") == "audio" for s in streams) > 1:
                 standalone = stage / "audio.mka"
                 _run([ffmpeg, "-v", "error", "-xerror", "-nostdin", "-i", str(file),
-                      "-map", "0:a:0", "-map_metadata", "0", "-c", "copy", "-n",
+                      "-map", "0:a:0", "-map_metadata", "0", "-c", "copy",
+                      "-fflags", "+bitexact", "-n",
                       str(standalone)],
                      remaining, runner)
                 out_streams, out_duration = _streams(standalone, ffprobe, runner, remaining)

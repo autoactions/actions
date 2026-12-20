@@ -294,6 +294,43 @@ class NativeMediaTests(unittest.TestCase):
             else:
                 self.assertEqual(1, len(streams))
 
+    def test_real_standalone_stream_copy_is_repeatable_and_keeps_metadata(self):
+        self._tool(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                    "testsrc2=size=160x90:rate=10:duration=2", "-f", "lavfi", "-i",
+                    "sine=frequency=440:duration=2", "-c:v", "mpeg4", "-c:a", "aac",
+                    "-ac", "2", "-metadata", "title=Fixture metadata", str(self.www / "av.mp4")])
+        files = []
+        for name in ("first", "second"):
+            result = self._run_fixture("av.mp4", ["video", "audio"], name=name)
+            self.assertEqual([], result["failures"])
+            audio = next(artifact for artifact in result["artifacts"] if artifact["kind"] == "audio")
+            files.append(self.root / name / audio["path"])
+        self.assertEqual(files[0].read_bytes(), files[1].read_bytes())
+        observed = json.loads(self._tool(["ffprobe", "-v", "error", "-show_entries",
+                                          "stream=codec_name,channels:format_tags=title",
+                                          "-of", "json", str(files[0])]))
+        self.assertEqual([{"codec_name": "aac", "channels": 2}], observed["streams"])
+        self.assertEqual("Fixture metadata", observed["format"]["tags"]["title"])
+
+    def test_native_separate_stream_webm_merge_is_repeatable(self):
+        self._tool(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                    "testsrc2=size=160x90:rate=10:duration=2", "-f", "lavfi", "-i",
+                    "sine=frequency=440:duration=2", "-c:v", "libvpx-vp9", "-c:a", "libopus",
+                    "-f", "dash", "-seg_duration", "1", "-adaptation_sets",
+                    "id=0,streams=v id=1,streams=a", str(self.www / "streams.mpd")])
+        checksums = []
+        for name in ("first", "second"):
+            result = self._run_fixture("streams.mpd", ["video"], name=name)
+            self.assertEqual([], result["failures"])
+            self.assertEqual(1, len(result["artifacts"]))
+            item = result["artifacts"][0]
+            checksums.append(item["sha256"])
+            streams = json.loads(self._tool(["ffprobe", "-v", "error", "-show_entries",
+                                            "stream=codec_name", "-of", "json",
+                                            str(self.root / name / item["path"])]))["streams"]
+            self.assertCountEqual([{"codec_name": "vp9"}, {"codec_name": "opus"}], streams)
+        self.assertEqual(checksums[0], checksums[1])
+
     def test_real_silent_video_and_native_audio_are_deliverable(self):
         self._make_mp4(audio=False, name="silent.mp4")
         self._make_mp4(video=False, name="sound.m4a")
