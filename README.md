@@ -117,7 +117,10 @@ Video keeps an available sound track; silent videos are valid. Audio keeps
 the best available audio or is remuxed without re-encoding. There is no fixed
 container, bitrate, channel count or output language. Subtitles alone do not
 request audio/video. A URL denotes one item, not a playlist or channel.
-Access restrictions are not bypassed. The download environment lacks both
+Access restrictions are not bypassed. Query values and ordinary parameter
+names are passed unchanged; only familiar credential forms and ambiguous
+ASCII-escaped parameter names are rejected at admission. This does not
+detect arbitrary secrets. The download environment lacks both
 cloud credentials and a browser Profile; the separate uploader verifies
 delivered content and does not overwrite conflicting files.
 

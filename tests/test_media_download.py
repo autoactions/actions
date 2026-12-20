@@ -151,13 +151,12 @@ class MediaDownloadTests(unittest.TestCase):
                                url="https://different.example.org/watch?id=fixture")
         self.assertNotEqual(first["artifacts"][0]["path"], second["artifacts"][0]["path"])
 
-    def test_plain_query_allowed_but_embedded_credentials_rejected(self):
+    def test_producer_url_network_boundary_preserves_public_queries(self):
         self.assertEqual(PUBLIC, media.validate_source_url(PUBLIC, resolve=False))
         for url in ("http://media.example.org/a", "https://user@example.org/a",
                     "https://127.0.0.1/a", "https://localhost/a",
                     "https://media.example.org:8443/a",
-                    "https://media.example.org/a?%74oken=secret",
-                    "https://media.example.org/a?X-Amz-Signature=secret"):
+                    "https://media.example.org/a#fragment"):
             with self.subTest(url=url), self.assertRaises(media.MediaError):
                 media.validate_source_url(url, resolve=False)
 
@@ -320,16 +319,71 @@ class NativeMediaTests(unittest.TestCase):
                     "id=0,streams=v id=1,streams=a", str(self.www / "streams.mpd")])
         checksums = []
         for name in ("first", "second"):
-            result = self._run_fixture("streams.mpd", ["video"], name=name)
+            self.requests.clear()
+            result = self._run_fixture("streams.mpd", ["video", "audio"], name=name)
             self.assertEqual([], result["failures"])
-            self.assertEqual(1, len(result["artifacts"]))
+            self.assertEqual(["video", "audio"], [item["kind"] for item in result["artifacts"]])
             item = result["artifacts"][0]
+            segments = [path for method, path, status in self.requests
+                        if method == "GET" and status == 200 and path != "/streams.mpd"]
+            self.assertTrue(segments)
+            self.assertEqual(len(segments), len(set(segments)))
             checksums.append(item["sha256"])
             streams = json.loads(self._tool(["ffprobe", "-v", "error", "-show_entries",
                                             "stream=codec_name", "-of", "json",
                                             str(self.root / name / item["path"])]))["streams"]
             self.assertCountEqual([{"codec_name": "vp9"}, {"codec_name": "opus"}], streams)
         self.assertEqual(checksums[0], checksums[1])
+
+    def _make_mux_with_preferred_standalone(self):
+        self._make_mp4(name="mux.mp4")
+        self._tool(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                    "sine=frequency=880:duration=2", "-c:a", "libopus", "-b:a", "256k",
+                    "-ac", "2", str(self.www / "preferred.webm")])
+        launcher = self.root / "yt-dlp-fixture"
+        launcher.write_text(
+            f"#!{sys.executable}\n"
+            "import yt_dlp\n"
+            "from yt_dlp.extractor.generic import GenericIE\n"
+            "def extract(self, url):\n"
+            "    base = url.rsplit('/', 1)[0]\n"
+            "    return {'id':'stream-options','title':'Fixture','formats':[\n"
+            "        {'format_id':'mux','url':f'{base}/mux.mp4','ext':'mp4','height':1080,\n"
+            "         'vcodec':'mp4v','acodec':'mp4a','abr':64},\n"
+            "        {'format_id':'preferred','url':f'{base}/preferred.webm','ext':'webm',\n"
+            "         'vcodec':'none','acodec':'opus','abr':256}]}\n"
+            "GenericIE._real_extract = extract\n"
+            "yt_dlp.main()\n", encoding="utf-8")
+        launcher.chmod(0o700)
+        self.ytdlp = str(launcher)
+
+    def test_native_combined_keeps_mux_video_and_prefers_independent_audio(self):
+        self._make_mux_with_preferred_standalone()
+        result = self._run_fixture("streams.html", ["video", "audio"])
+        self.assertEqual([], result["failures"])
+        products = {item["kind"]: self.root / "output" / item["path"] for item in result["artifacts"]}
+        self.assertEqual((self.www / "mux.mp4").read_bytes(), products["video"].read_bytes())
+        self.assertEqual((self.www / "preferred.webm").read_bytes(), products["audio"].read_bytes())
+        self.assertCountEqual([("GET", "/mux.mp4", 200), ("GET", "/preferred.webm", 200)],
+                              self.requests)
+
+    def test_native_combined_keeps_video_if_preferred_audio_fails(self):
+        self._make_mux_with_preferred_standalone()
+        (self.www / "preferred.webm").unlink()
+        result = self._run_fixture("streams.html", ["video", "audio"])
+        self.assertEqual(["audio"], [item["kind"] for item in result["failures"]])
+        self.assertEqual(["video"], [item["kind"] for item in result["artifacts"]])
+        actual = self.root / "output" / result["artifacts"][0]["path"]
+        self.assertEqual((self.www / "mux.mp4").read_bytes(), actual.read_bytes())
+
+    def test_native_combined_keeps_audio_when_video_download_fails(self):
+        self._make_mux_with_preferred_standalone()
+        (self.www / "mux.mp4").unlink()
+        result = self._run_fixture("streams.html", ["video", "audio"])
+        self.assertEqual(["video"], [item["kind"] for item in result["failures"]])
+        self.assertEqual(["audio"], [item["kind"] for item in result["artifacts"]])
+        actual = self.root / "output" / result["artifacts"][0]["path"]
+        self.assertEqual((self.www / "preferred.webm").read_bytes(), actual.read_bytes())
 
     def test_real_silent_video_and_native_audio_are_deliverable(self):
         self._make_mp4(audio=False, name="silent.mp4")

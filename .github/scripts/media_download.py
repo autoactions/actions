@@ -17,16 +17,13 @@ import tempfile
 import time
 import unicodedata
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qsl, urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 MAX_URL = 4096
 MAX_RUNTIME_SECONDS = 5 * 60 * 60
 BLOCK = 1024 * 1024
 MEDIA_KINDS = ("video", "audio", "subtitles")
-_SECRET_QUERY = re.compile(
-    r"(^|[-_])(auth(?:orization)?|token|signature|sig|credential|password|passwd|"
-    r"api[-_]?key|secret|session(?:id)?|jwt)([-_]|$)", re.IGNORECASE)
 _UNSAFE_NAME = re.compile(r'[<>:"/\\|?*%#\x00-\x1f\x7f]')
 _COMPONENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 
@@ -36,6 +33,9 @@ class MediaError(ValueError):
 
 
 def validate_source_url(value, resolve=True):
+    # Public input admission happens before dispatch and again in the Task.
+    # This boundary checks actual URLs (including anonymous source redirects)
+    # against the producer network policy; it never logs those URLs.
     if (not isinstance(value, str) or not value or len(value) > MAX_URL
             or any(ord(c) < 32 or ord(c) == 127 for c in value)
             or any(0xD800 <= ord(c) <= 0xDFFF for c in value)
@@ -46,9 +46,6 @@ def validate_source_url(value, resolve=True):
         if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
                 or parsed.password is not None or parsed.fragment or parsed.port not in (None, 443)):
             raise MediaError("SOURCE_INVALID")
-        if any(_SECRET_QUERY.search(key) for key, _ in parse_qsl(
-                parsed.query, keep_blank_values=True)):
-            raise MediaError("SOURCE_CREDENTIALS_NOT_SUPPORTED")
         host = parsed.hostname.rstrip(".").lower()
         if (host in {"localhost", "localhost.localdomain"} or
                 host.endswith((".local", ".localhost", ".internal", ".test", ".invalid", ".onion",
@@ -217,24 +214,76 @@ def _selected_file(raw, stage):
     return file
 
 
-def _media_products(stage, output, source_file, source_url, kinds, ytdlp, ffmpeg,
-                    ffprobe, runner, remaining, artifacts, fail):
-    selection = (
-        "bv*+ba/b/bv*/ba" if {"video", "audio"} <= kinds else
-        "bv*+ba/b/bv*" if "video" in kinds else "ba/b"
-    )
-    raw = _run(_tool_args(ytdlp, stage, source_file) +
-               ["--format", selection, "--postprocessor-args",
-                "Merger+ffmpeg_o:-fflags +bitexact", "--print", "after_move:FILE:%(filepath)j"],
-               remaining, runner, download=True)
+def _acquire_av(stage, source_file, selection, ytdlp, ffmpeg, ffprobe, runner,
+                remaining, *, compare_audio=False):
+    args = _tool_args(ytdlp, stage, source_file) + [
+        "--format", selection, "--postprocessor-args", "Merger+ffmpeg_o:-fflags +bitexact",
+        "--print", "after_move:FILE:%(filepath)j",
+    ]
+    if compare_audio:
+        args += ["--print", "before_dl:AVAILABLE:%(formats.:.{acodec,vcodec})j",
+                 "--print", "before_dl:SELECTED:%(requested_formats.:.{acodec,vcodec})j"]
+    raw = _run(args, remaining, runner, download=True)
     meta = _one_meta(raw)
     file = _selected_file(raw, stage)
     streams, duration = _streams(file, ffprobe, runner, remaining)
     _duration(duration, meta.get("duration"))
+    _decode(file, ffmpeg, runner, remaining)
+    return file, streams, meta, raw
+
+
+def _has_audio_only_format(raw, label):
+    rows = _entry_lines(raw, label)
+    formats = rows[0] if len(rows) == 1 else None
+    # Same audio-only eligibility as yt-dlp's native ba selector. No
+    # cross-codec bitrate comparison: yt-dlp ranks the eligible formats.
+    return isinstance(formats, list) and any(
+        isinstance(fmt, dict) and fmt.get("vcodec") == "none" and fmt.get("acodec") != "none"
+        for fmt in formats
+    )
+
+
+def _native_audio(stage, source_file, ytdlp, ffmpeg, ffprobe, runner, remaining):
+    independent = stage / "independent"
+    try:
+        independent.mkdir()
+    except OSError:
+        raise MediaError("OUTPUT_UNAVAILABLE") from None
+    file, streams, meta, _ = _acquire_av(independent, source_file, "ba", ytdlp,
+                                          ffmpeg, ffprobe, runner, remaining)
+    if not any(s.get("codec_type") == "audio" for s in streams):
+        raise MediaError("AUDIO_UNAVAILABLE")
+    if any(s.get("codec_type") == "video"
+           and s.get("disposition", {}).get("attached_pic") != 1 for s in streams):
+        raise MediaError("MEDIA_UNVERIFIED")
+    return file, meta
+
+
+def _media_products(stage, output, source_file, source_url, kinds, ytdlp, ffmpeg,
+                    ffprobe, runner, remaining, artifacts, fail):
+    combined = {"video", "audio"} <= kinds
+    selection = "bv*+ba/b/bv*" if "video" in kinds else "ba/b"
+    try:
+        file, streams, meta, raw = _acquire_av(stage, source_file, selection, ytdlp, ffmpeg,
+                                               ffprobe, runner, remaining, compare_audio=combined)
+    except MediaError as error:
+        if not combined or str(error) not in {"MEDIA_DOWNLOAD_FAILED", "MEDIA_UNVERIFIED"}:
+            raise
+        # A failed video transfer or verification cannot invalidate an
+        # independent audio-only stream. Do not retry the video's format.
+        fail("video", error)
+        try:
+            standalone, meta = _native_audio(stage, source_file, ytdlp, ffmpeg,
+                                               ffprobe, runner, remaining)
+            artifacts.append(_publish(standalone, output, _source_stem(source_url, meta),
+                                      "audio", standalone.suffix[1:], remaining))
+        except MediaError as audio_error:
+            fail("audio", audio_error)
+        return
+
     has_video = any(s.get("codec_type") == "video"
                     and s.get("disposition", {}).get("attached_pic") != 1 for s in streams)
     audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
-    _decode(file, ffmpeg, runner, remaining)
     stem = _source_stem(source_url, meta)
     if "video" in kinds:
         try:
@@ -247,16 +296,20 @@ def _media_products(stage, output, source_file, source_url, kinds, ytdlp, ffmpeg
             fail("video", error)
     if "audio" in kinds:
         try:
-            if not audio:
-                raise MediaError("AUDIO_UNAVAILABLE")
             standalone = file
-            if has_video or sum(s.get("codec_type") == "audio" for s in streams) > 1:
+            if (combined and has_video and _has_audio_only_format(raw, "AVAILABLE")
+                    and not _has_audio_only_format(raw, "SELECTED")):
+                # The best video may already carry audio, causing yt-dlp's
+                # video policy to skip a distinct preferred audio stream.
+                standalone, _ = _native_audio(stage, source_file, ytdlp, ffmpeg,
+                                               ffprobe, runner, remaining)
+            elif not audio:
+                raise MediaError("AUDIO_UNAVAILABLE")
+            elif has_video or sum(s.get("codec_type") == "audio" for s in streams) > 1:
                 standalone = stage / "audio.mka"
                 _run([ffmpeg, "-v", "error", "-xerror", "-nostdin", "-i", str(file),
                       "-map", "0:a:0", "-map_metadata", "0", "-c", "copy",
-                      "-fflags", "+bitexact", "-n",
-                      str(standalone)],
-                     remaining, runner)
+                      "-fflags", "+bitexact", "-n", str(standalone)], remaining, runner)
                 out_streams, out_duration = _streams(standalone, ffprobe, runner, remaining)
                 _duration(out_duration, audio.get("duration"))
                 if (len(out_streams) != 1 or out_streams[0].get("codec_type") != "audio"
