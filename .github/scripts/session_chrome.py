@@ -52,7 +52,14 @@ def owned_container():
         return None
     if len(ids) != 1:
         raise ValueError("Chrome Session container ambiguous")
-    info, = json.loads(command("docker", "inspect", ids[0]))
+    try:
+        info, = json.loads(command("docker", "inspect", ids[0]))
+    except subprocess.CalledProcessError:
+        # Docker --rm may remove the confirmed container between ps and inspect.
+        # Only a fresh absence observation resolves that race.
+        if not command("docker", "ps", "-aq", "--no-trunc", "--filter", f"name=^/{CONTAINER}$"):
+            return None
+        raise
     _, _, profile, control = locations()
     mounts = {item["Destination"]: (item["Source"], item["RW"]) for item in info["Mounts"]}
     expected = {"/config": (str(Path(os.environ["RUNNER_TEMP"]) / "chrome-config"), True),
@@ -121,6 +128,7 @@ def hold(end, idle_seconds, *, sleep=time.sleep, now=time.time):
         sleep(min(5, max(0, end - now())))
     # Stop all authorized ingress before close or sealing.
     stop(gate_root())
+    print("Chrome Session ingress closed", flush=True)
     if not clean_exit(profile):
         try:
             browser(info, "close")
@@ -134,10 +142,12 @@ def hold(end, idle_seconds, *, sleep=time.sleep, now=time.time):
             sleep(.2)
         else:
             raise ValueError("normal Chrome close not confirmed")
+    print("Chrome Session browser exit and Profile unlock confirmed", flush=True)
     current = owned_container()
     if not current or current["Id"] != held_id:
         raise ValueError("Chrome Session container identity changed")
     command("docker", "stop", "--time", "5", held_id, timeout=15)
+    print("Chrome Session container stop returned", flush=True)
     # Docker --rm is asynchronous with respect to a successful stop receipt.
     for _ in range(25):
         if profile_closed(profile):
