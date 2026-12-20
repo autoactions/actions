@@ -324,9 +324,9 @@ require separate evidence and authorization.
 ### OpenList startup
 
 The one-time new-database initialization has completed; its explicit init mode
-and dedicated Neon hostname have been retired. Ordinary OpenList Sessions
-and explicit `RESET_OPENLIST_ADMIN` recovery never initialize an empty
-database. Both share the existing database concurrency lock. A read-only
+and dedicated Neon hostname have been retired. OpenList Sessions and Cloud Download/Transfer Tasks never initialize an
+empty database or reset the administrator password. They share the existing
+database concurrency lock. A read-only
 PostgreSQL guard with verified TLS checks expected relations, column types,
 the administrator and nonempty settings.
 Logs report fixed preflight reason codes and available PostgreSQL SQLSTATE
@@ -336,6 +336,26 @@ container launch, local HTTP readiness and admin login verification. Local
 HTTP readiness is not sufficient for signed Ready: the existing administrator
 login and public Tunnel API checks remain required. No production database or
 container log payload is printed.
+
+If the persistent administrator password no longer matches
+`SESSION_SERVICE_PASSWORD`, recover it explicitly using the native OpenList
+CLI rather than changing the database directly. Obtain production recovery
+authorization, ensure no OpenList Session or Cloud Download/Transfer Task is
+active or queued, prevent concurrent starts during recovery, and verify the
+existing database identity and schema first. In an isolated authorized shell,
+provide the existing `OPENLIST_DATABASE_URI` and approved
+`SESSION_SERVICE_PASSWORD` through the secure input mechanism, create a
+private temporary directory as `RUNNER_TEMP` with an `openlist-data`
+subdirectory, and generate its config with
+`python3 .github/scripts/openlist-db-config.py "$RUNNER_TEMP/openlist-data/config.json"`.
+Use the exact digest-pinned image in `.github/scripts/start-openlist.sh`
+with that directory mounted at `/opt/openlist/data`, passing the password to
+the container as `OPENLIST_ADMIN_PASSWORD`. Run the container's native
+`./openlist admin set "$OPENLIST_ADMIN_PASSWORD"` command (suppress its
+output; do not print or place credentials in command history). Remove the
+temporary config and credentials when finished, then verify normal Session
+startup and administrator login. This is a manual recovery procedure, not a
+normal startup mode.
 
 ### Cloud Download and Cloud Transfer Tasks (Spec #227)
 
