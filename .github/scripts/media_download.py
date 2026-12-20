@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""On-demand yt-dlp media download and complete local media validation.
+"""Acquire and verify independently usable products from one public media URL.
 
-This is a local execution module. It does not claim public Task egress
-isolation, Feishu authentication, or successful cloud upload.
+The Task owns batching, its isolated producer network, and cloud delivery.
 """
 import hashlib
 import ipaddress
@@ -14,45 +13,54 @@ import re
 import shutil
 import socket
 import subprocess
-import sys
 import tempfile
 import time
-from urllib.parse import urlsplit
+import unicodedata
+from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qsl, urljoin, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-YTDLP_VERSION = "2026.12.06"
 MAX_URL = 4096
 MAX_RUNTIME_SECONDS = 5 * 60 * 60
 BLOCK = 1024 * 1024
+MEDIA_KINDS = ("video", "audio", "subtitles")
+_SECRET_QUERY = re.compile(
+    r"(^|[-_])(auth(?:orization)?|token|signature|sig|credential|password|passwd|"
+    r"api[-_]?key|secret|session(?:id)?|jwt)([-_]|$)", re.IGNORECASE)
+_UNSAFE_NAME = re.compile(r'[<>:"/\\|?*%#\x00-\x1f\x7f]')
+_COMPONENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 
 
 class MediaError(ValueError):
-    """Whitelisted failure code; never contain a URL or media filename."""
+    """Whitelisted failure code; never include raw downloader output or a URL."""
 
 
 def validate_source_url(value, resolve=True):
-    if not isinstance(value, str) or not value or len(value) > MAX_URL:
+    if (not isinstance(value, str) or not value or len(value) > MAX_URL
+            or any(ord(c) < 32 or ord(c) == 127 for c in value)
+            or any(0xD800 <= ord(c) <= 0xDFFF for c in value)
+            or value.strip() != value or "\\" in value):
         raise MediaError("SOURCE_INVALID")
     try:
         parsed = urlsplit(value)
-        if (parsed.scheme != "https" or not parsed.hostname or parsed.username or
-                parsed.password or parsed.fragment or any(ord(c) < 32 for c in value)):
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+                or parsed.password is not None or parsed.fragment or parsed.port not in (None, 443)):
             raise MediaError("SOURCE_INVALID")
+        if any(_SECRET_QUERY.search(key) for key, _ in parse_qsl(
+                parsed.query, keep_blank_values=True)):
+            raise MediaError("SOURCE_CREDENTIALS_NOT_SUPPORTED")
         host = parsed.hostname.rstrip(".").lower()
         if (host in {"localhost", "localhost.localdomain"} or
-                host.endswith((".local", ".localhost", ".internal", ".test", ".invalid", ".onion"))):
+                host.endswith((".local", ".localhost", ".internal", ".test", ".invalid", ".onion",
+                               ".home.arpa"))):
             raise MediaError("SOURCE_INVALID")
         try:
             addresses = [ipaddress.ip_address(host)]
         except ValueError:
-            if not resolve:
-                addresses = []
-            else:
-                addresses = [ipaddress.ip_address(row[4][0]) for row in
-                             socket.getaddrinfo(host, parsed.port or 443,
-                                                type=socket.SOCK_STREAM)]
-        if addresses and any(not address.is_global for address in addresses):
-            raise MediaError("SOURCE_INVALID")
-        if parsed.port not in (None, 443):
+            addresses = ([ipaddress.ip_address(row[4][0]) for row in
+                          socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)]
+                         if resolve else [])
+        if (resolve and not addresses) or any(not address.is_global for address in addresses):
             raise MediaError("SOURCE_INVALID")
     except MediaError:
         raise
@@ -69,374 +77,356 @@ def _safe_child_env():
     return env
 
 
-def _tool(command, runner=subprocess.run):
+def _run(argv, remaining, runner, *, download=False):
     try:
-        result = runner([command, "-version" if Path(command).name in {"ffmpeg", "ffprobe"} else "--version"],
-                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                        stderr=subprocess.DEVNULL, timeout=10, check=False,
-                        env=_safe_child_env())
-        if result.returncode != 0:
-            raise MediaError("MEDIA_RUNTIME_UNAVAILABLE")
-    except (OSError, subprocess.TimeoutExpired):
+        result = runner(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE if download else subprocess.DEVNULL,
+                        timeout=remaining(), check=False, env=_safe_child_env())
+    except subprocess.TimeoutExpired:
+        raise MediaError("TIME_BUDGET_EXHAUSTED") from None
+    except OSError:
         raise MediaError("MEDIA_RUNTIME_UNAVAILABLE") from None
-    return command
-
-
-def prepare_media_runtime(home=None, timeout=120, runner=subprocess.run):
-    """Install only yt-dlp into a private per-user venv, when explicitly asked."""
-    base = Path(home or Path.home() / ".local/share/session-actions/media")
-    python = base / "venv/bin/python"
-    executable = base / "venv/bin/yt-dlp"
-    try:
-        base.mkdir(mode=0o700, parents=True, exist_ok=True)
-        base.chmod(0o700)
-        if executable.is_file():
-            result = runner([str(executable), "--version"], stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                            timeout=10, check=False, env=_safe_child_env())
-            if result.returncode == 0 and result.stdout.decode("ascii", "ignore").strip() == YTDLP_VERSION:
-                _tool(shutil.which("ffmpeg") or "", runner)
-                _tool(shutil.which("ffprobe") or "", runner)
-                return str(executable)
-        venv = base / "venv"
-        if venv.exists():
-            shutil.rmtree(venv)
-        subprocess.run([sys.executable, "-m", "venv", str(venv)],
-                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, timeout=timeout, check=True)
-        subprocess.run([str(python), "-m", "pip", "install", "--disable-pip-version-check",
-                        "--no-input", "yt-dlp==" + YTDLP_VERSION],
-                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, timeout=timeout, check=True)
-        _tool(shutil.which("ffmpeg") or "", runner)
-        _tool(shutil.which("ffprobe") or "", runner)
-        return str(executable)
-    except MediaError:
-        raise
-    except Exception:
-        raise MediaError("MEDIA_RUNTIME_UNAVAILABLE") from None
-
-
-def _run(argv, timeout, runner):
-    try:
-        result = runner(argv, stdin=subprocess.DEVNULL,
-                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                        timeout=timeout, check=False, env=_safe_child_env())
-    except (OSError, subprocess.TimeoutExpired):
-        raise MediaError("MEDIA_PROCESS_UNKNOWN") from None
     if result.returncode != 0:
-        raise MediaError("MEDIA_PROCESS_FAILED")
+        if not download:
+            raise MediaError("MEDIA_UNVERIFIED")
+        diagnostic = (result.stderr or b"").lower()
+        if any(marker in diagnostic for marker in (b"drm", b"log in", b"sign in",
+                                                   b"http error 401", b"http error 403")):
+            raise MediaError("SOURCE_ACCESS_DENIED")
+        if b"unsupported url" in diagnostic or b"only downloadable as a playlist" in diagnostic:
+            raise MediaError("SOURCE_NOT_SUPPORTED")
+        if b"no space left on device" in diagnostic:
+            raise MediaError("DISK_BUDGET_EXHAUSTED")
+        raise MediaError("MEDIA_DOWNLOAD_FAILED")
     return result.stdout
 
 
-def _probe(file, ffprobe, runner, timeout):
-    raw = _run([ffprobe, "-v", "error", "-show_entries",
-                "format=duration:stream=codec_type,codec_name,channels,duration",
-                "-of", "json", str(file)], timeout, runner)
+def _entry_lines(raw, label):
+    prefix = (label + ":").encode()
     try:
-        data = json.loads(raw)
-        streams = data["streams"]
-        duration = float(data["format"]["duration"])
-        if not isinstance(streams, list) or not math.isfinite(duration) or duration <= 0:
-            raise ValueError()
-        return streams, duration
-    except (KeyError, TypeError, ValueError, OverflowError):
+        return [json.loads(line[len(prefix):]) for line in raw.splitlines()
+                if line.startswith(prefix)]
+    except (UnicodeError, ValueError):
         raise MediaError("MEDIA_UNVERIFIED") from None
 
 
-def _source_duration(stdout):
-    # yt-dlp reports its extractor duration after the actual download. No
-    # additional source request or sensitive metadata file is needed.
-    values = [line.removeprefix(b"MEDIA_DURATION:") for line in stdout.splitlines()
-              if line.startswith(b"MEDIA_DURATION:")]
-    if len(values) != 1:
+def _one_meta(raw):
+    values = _entry_lines(raw, "META")
+    if not values:
+        raise MediaError("SOURCE_NOT_SUPPORTED")
+    if len(values) != 1 or not isinstance(values[0], dict):
         raise MediaError("MEDIA_UNVERIFIED")
-    if values[0] in (b"NA", b"null", b'"NA"'):
-        return None
+    return values[0]
+
+
+def _streams(file, ffprobe, runner, remaining, *, subtitles=False):
+    entries = ("stream=codec_type,nb_read_packets" if subtitles else
+               "format=duration:stream=codec_type,codec_name,channels,duration:"
+               "stream_disposition=attached_pic")
+    argv = [ffprobe, "-v", "error", "-protocol_whitelist", "file"]
+    if subtitles:
+        argv += ["-count_packets"]
+    raw = _run(argv + ["-show_entries", entries, "-of", "json", str(file)], remaining, runner)
     try:
-        value = json.loads(values[0])
-        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+        result = json.loads(raw)
+        streams = result["streams"]
+        if not isinstance(streams, list) or not all(isinstance(s, dict) for s in streams):
             raise ValueError()
-        return value
-    except (TypeError, ValueError, OverflowError):
+        return streams, result.get("format", {}).get("duration")
+    except (ValueError, TypeError, KeyError, AttributeError):
         raise MediaError("MEDIA_UNVERIFIED") from None
 
 
-def _check_duration(actual, expected):
-    # Allow one second for rounded source metadata and container/codec padding.
-    # This is supplementary to aborting unavailable fragments: timestamp gaps
-    # can preserve container duration even when content is missing.
-    if expected is not None and abs(actual - expected) > 1:
+def _duration(actual, expected=None):
+    try:
+        actual = float(actual)
+        if not math.isfinite(actual) or actual <= 0:
+            raise ValueError()
+        if expected not in (None, "NA", "N/A"):
+            expected = float(expected)
+            # Supplementary only. Timestamps can conceal missing fragments.
+            if not math.isfinite(expected) or expected <= 0 or abs(actual - expected) > 1:
+                raise ValueError()
+    except (ValueError, TypeError, OverflowError):
+        raise MediaError("MEDIA_UNVERIFIED") from None
+
+
+def _decode(file, ffmpeg, runner, remaining):
+    _run([ffmpeg, "-v", "error", "-xerror", "-nostdin", "-protocol_whitelist", "file",
+          "-i", str(file),
+          "-map", "0:v?", "-map", "0:a?", "-f", "null", "-"], remaining, runner)
+
+
+def _tool_args(ytdlp, stage, source_file):
+    # Use upstream's native public sources without browser authentication,
+    # challenge components, custom plugins or user-supplied downloader options.
+    return [ytdlp, "--ignore-config", "--no-plugin-dirs", "--no-cookies",
+            "--no-cookies-from-browser", "--no-js-runtimes",
+            "--no-remote-components", "--no-allow-unplayable-formats", "--no-progress",
+            "--no-playlist", "--flat-playlist", "--match-filter",
+            "!playlist & !is_live & !has_drm & availability!~=?^(private|premium_only|subscriber_only|needs_auth)$",
+            "--abort-on-unavailable-fragments",
+            "--no-simulate", "--print",
+            "before_dl:META:%(.{title,duration,acodec,requested_subtitles})j",
+            "--paths", str(stage), "--output", "source.%(ext)s", "--batch-file", str(source_file)]
+
+
+def _safe_title(value, source_url):
+    if not isinstance(value, str) or "://" in value or source_url in value:
+        return "Media"
+    value = unicodedata.normalize("NFKC", value)
+    value = _UNSAFE_NAME.sub(" ", value)
+    value = "".join(c for c in value if not unicodedata.category(c).startswith("C"))
+    # Limit by UTF-8 bytes and preserve legal non-ASCII names. Keep room for
+    # the source identifier, media label, language, and extension.
+    return value.encode()[:110].decode("utf-8", errors="ignore").strip(" .") or "Media"
+
+
+def _publish(file, output, stem, kind, extension, remaining):
+    if not file.is_file() or file.is_symlink():
         raise MediaError("MEDIA_UNVERIFIED")
-
-
-def _decode(file, ffmpeg, runner, timeout):
-    _run([ffmpeg, "-v", "error", "-xerror", "-nostdin", "-i", str(file),
-          "-f", "null", "-"], timeout, runner)
-
-
-def _digest(file):
-    sha256 = hashlib.sha256()
+    name = f"{stem} - {kind}.{extension}"
+    digest = hashlib.sha256()
     size = 0
     try:
-        with file.open("rb") as source:
-            for block in iter(lambda: source.read(BLOCK), b""):
-                sha256.update(block)
+        with file.open("rb") as reader:
+            for block in iter(lambda: reader.read(BLOCK), b""):
+                remaining()
                 size += len(block)
+                digest.update(block)
+        if size <= 0:
+            raise MediaError("MEDIA_UNVERIFIED")
+        os.link(file, output / name)
+    except FileExistsError:
+        raise MediaError("OUTPUT_CONFLICT") from None
     except OSError:
-        raise MediaError("MEDIA_UNVERIFIED") from None
-    if size <= 0:
-        raise MediaError("MEDIA_UNVERIFIED")
-    return {"size": size, "sha256": sha256.hexdigest()}
+        raise MediaError("OUTPUT_UNAVAILABLE") from None
+    return {"path": name, "kind": kind, "size": size, "sha256": digest.hexdigest()}
 
 
-def extract_audio(source, output, *, runner=subprocess.run, timeout=MAX_RUNTIME_SECONDS):
-    """Extract extreme Opus audio from an existing local media file, without downloading it."""
-    source, output = Path(source), Path(output)
-    if not source.is_file() or source.is_symlink():
+def _selected_file(raw, stage):
+    values = _entry_lines(raw, "FILE")
+    if len(values) != 1 or not isinstance(values[0], str):
         raise MediaError("MEDIA_UNVERIFIED")
-    if output.suffix.lower() != ".opus" or output.exists() or output.is_symlink():
-        raise MediaError("OUTPUT_CONFLICT")
-    if not 1 <= timeout <= MAX_RUNTIME_SECONDS:
-        raise MediaError("TIME_BUDGET_INVALID")
-    ffmpeg, ffprobe = shutil.which("ffmpeg"), shutil.which("ffprobe")
-    if not ffmpeg or not ffprobe:
-        raise MediaError("MEDIA_RUNTIME_UNAVAILABLE")
+    file = Path(values[0])
+    if (file.parent != stage or file.stem != "source" or not file.is_file()
+            or file.is_symlink() or not _COMPONENT.fullmatch(file.suffix[1:])):
+        raise MediaError("MEDIA_UNVERIFIED")
+    if any(path.name.endswith((".part", ".ytdl")) for path in stage.iterdir()):
+        raise MediaError("MEDIA_UNVERIFIED")
+    return file
+
+
+def _media_products(stage, output, source_file, source_url, kinds, ytdlp, ffmpeg,
+                    ffprobe, runner, remaining, artifacts, fail):
+    selection = (
+        "bv*+ba/b/bv*/ba" if {"video", "audio"} <= kinds else
+        "bv*+ba/b/bv*" if "video" in kinds else "ba/b"
+    )
+    raw = _run(_tool_args(ytdlp, stage, source_file) +
+               ["--format", selection, "--print", "after_move:FILE:%(filepath)j"],
+               remaining, runner, download=True)
+    meta = _one_meta(raw)
+    file = _selected_file(raw, stage)
+    streams, duration = _streams(file, ffprobe, runner, remaining)
+    _duration(duration, meta.get("duration"))
+    has_video = any(s.get("codec_type") == "video"
+                    and s.get("disposition", {}).get("attached_pic") != 1 for s in streams)
+    audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    _decode(file, ffmpeg, runner, remaining)
+    stem = _source_stem(source_url, meta)
+    if "video" in kinds:
+        try:
+            if not has_video:
+                raise MediaError("VIDEO_UNAVAILABLE")
+            if not audio and meta.get("acodec") not in (None, "NA", "none"):
+                raise MediaError("AUDIO_TRACK_MISSING")
+            artifacts.append(_publish(file, output, stem, "video", file.suffix[1:], remaining))
+        except MediaError as error:
+            fail("video", error)
+    if "audio" in kinds:
+        try:
+            if not audio:
+                raise MediaError("AUDIO_UNAVAILABLE")
+            standalone = file
+            if has_video or sum(s.get("codec_type") == "audio" for s in streams) > 1:
+                standalone = stage / "audio.mka"
+                _run([ffmpeg, "-v", "error", "-xerror", "-nostdin", "-i", str(file),
+                      "-map", "0:a:0", "-map_metadata", "0", "-c", "copy", "-n",
+                      str(standalone)],
+                     remaining, runner)
+                out_streams, out_duration = _streams(standalone, ffprobe, runner, remaining)
+                _duration(out_duration, audio.get("duration"))
+                if (len(out_streams) != 1 or out_streams[0].get("codec_type") != "audio"
+                        or any(out_streams[0].get(key) != audio.get(key)
+                               for key in ("codec_name", "channels"))):
+                    raise MediaError("MEDIA_UNVERIFIED")
+                # Input stream was decoded above; verify the output container too.
+                _decode(standalone, ffmpeg, runner, remaining)
+            artifacts.append(_publish(standalone, output, stem, "audio", standalone.suffix[1:],
+                                      remaining))
+        except MediaError as error:
+            fail("audio", error)
+
+
+def _source_stem(source_url, meta):
+    key = hashlib.sha256(source_url.encode("utf-8")).hexdigest()[:20]
+    return f"{_safe_title(meta.get('title'), source_url)} [{key}]"
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _head(url, remaining):
+    # A generic downloader may start a progressive response just to identify
+    # its type, even with --skip-download. HEAD requests no media body.
+    opener = build_opener(_NoRedirect())
+    request = Request(url, method="HEAD")
+    try:
+        with opener.open(request, timeout=min(15, remaining())) as response:
+            return response.status, response.headers
+    except HTTPError as error:
+        with error:
+            return error.code, error.headers
+    except (OSError, URLError, ValueError):
+        raise MediaError("SOURCE_TYPE_UNCONFIRMED") from None
+
+
+def _subtitle_source_type(url, remaining):
+    view_or_manifest = {
+        "text/html", "application/xhtml+xml", "text/xml", "application/xml",
+        "application/dash+xml", "application/vnd.apple.mpegurl",
+        "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl",
+        "video/vnd.mpegurl", "application/vnd.ms-sstr+xml",
+    }
+    for _ in range(5):
+        status, headers = _head(url, remaining)
+        if status in (301, 302, 303, 307, 308) and headers.get("Location"):
+            try:
+                url = validate_source_url(urljoin(url, headers["Location"]))
+            except MediaError:
+                raise MediaError("SOURCE_TYPE_UNCONFIRMED") from None
+            continue
+        if status in (401, 403):
+            raise MediaError("SOURCE_ACCESS_DENIED")
+        if not 200 <= status < 300:
+            raise MediaError("SOURCE_TYPE_UNCONFIRMED")
+        mime = headers.get_content_type()
+        if mime in view_or_manifest:
+            return
+        if mime.startswith(("video/", "audio/")) or mime == "application/ogg":
+            raise MediaError("SUBTITLES_UNAVAILABLE")
+        # An untyped response could be the media itself. No fallback GET
+        # when the request only needs separately retrievable subtitles.
+        raise MediaError("SOURCE_TYPE_UNCONFIRMED")
+    raise MediaError("SOURCE_TYPE_UNCONFIRMED")
+
+
+def _subtitle_products(stage, output, source_file, source_url, ytdlp, ffprobe,
+                       runner, remaining, artifacts, fail):
+    _subtitle_source_type(source_url, remaining)
+    raw = _run(_tool_args(ytdlp, stage, source_file) +
+               ["--skip-download", "--ignore-errors", "--write-subs", "--write-auto-subs",
+                "--sub-langs", "all,-live_chat", "--sub-format", "vtt/srt/ass/best"],
+               remaining, runner, download=True)
+    meta = _one_meta(raw)
+    selected = meta.get("requested_subtitles")
+    if not selected or selected == "NA":
+        raise MediaError("SUBTITLES_UNAVAILABLE")
+    if not isinstance(selected, dict):
+        raise MediaError("SUBTITLES_UNVERIFIED")
+    stem = _source_stem(source_url, meta)
+    incomplete = False
+    for language, item in sorted(selected.items()):
+        suffix = item.get("ext", "") if isinstance(item, dict) else ""
+        if (not isinstance(suffix, str) or not _COMPONENT.fullmatch(suffix)
+                or not _COMPONENT.fullmatch(language)):
+            incomplete = True
+            continue
+        file = stage / f"source.{language}.{suffix}"
+        try:
+            if (not file.is_file() or file.is_symlink()
+                    or file.with_name(file.name + ".part").exists()
+                    or file.with_name(file.name + ".ytdl").exists()):
+                raise MediaError("SUBTITLES_UNVERIFIED")
+            streams, _ = _streams(file, ffprobe, runner, remaining, subtitles=True)
+            if not any(s.get("codec_type") == "subtitle" and
+                       str(s.get("nb_read_packets", "")).isdigit() and
+                       int(s["nb_read_packets"]) > 0 for s in streams):
+                raise MediaError("SUBTITLES_UNVERIFIED")
+            # yt-dlp selects one per language and prefers a manual track.
+            artifacts.append(_publish(file, output, stem, "subtitles",
+                                      f"{language}.{suffix}", remaining))
+        except MediaError as error:
+            if str(error) == "TIME_BUDGET_EXHAUSTED":
+                raise
+            incomplete = True
+    if incomplete:
+        fail("subtitles", MediaError("SUBTITLES_INCOMPLETE"))
+
+
+def download_media(source_url, media, output_dir, *, ytdlp=None, runner=subprocess.run,
+                   timeout=MAX_RUNTIME_SECONDS):
+    """Return verified local artifacts and safe reasons for missing products."""
     started = time.monotonic()
+    if (not isinstance(media, (list, tuple)) or not media
+            or not all(isinstance(kind, str) and kind in MEDIA_KINDS for kind in media)):
+        raise MediaError("INPUT_INVALID")
+    if type(timeout) not in (float, int) or not 0 < timeout <= MAX_RUNTIME_SECONDS:
+        raise MediaError("TIME_BUDGET_INVALID")
+    deadline = started + timeout
+    validate_source_url(source_url)
+    kinds = set(media)
+    ffmpeg, ffprobe = shutil.which("ffmpeg"), shutil.which("ffprobe")
+    ytdlp = ytdlp or shutil.which("yt-dlp")
+    if not ffprobe or not ytdlp or not os.path.isabs(ytdlp) or (kinds - {"subtitles"} and not ffmpeg):
+        raise MediaError("MEDIA_RUNTIME_UNAVAILABLE")
+    output = Path(output_dir).absolute()
+    try:
+        output.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if output.is_symlink() or any(output.iterdir()):
+            raise MediaError("OUTPUT_CONFLICT")
+    except OSError:
+        raise MediaError("OUTPUT_UNAVAILABLE") from None
 
     def remaining():
-        budget = timeout - int(time.monotonic() - started)
-        if budget <= 0:
-            raise MediaError("MEDIA_PROCESS_UNKNOWN")
-        return budget
+        available = deadline - time.monotonic()
+        if available <= 0:
+            raise MediaError("TIME_BUDGET_EXHAUSTED")
+        return available
+
+    artifacts, failures = [], []
+
+    def fail(kind, error):
+        failures.append({"kind": kind, "code": str(error)})
 
     try:
-        output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=".audio-", dir=output.parent) as work:
-            encoded = Path(work) / "audio.opus"
-            _run([ffmpeg, "-v", "error", "-xerror", "-nostdin", "-i", str(source),
-                  "-map", "0:a:0", "-vn", "-ac", "1", "-c:a", "libopus",
-                  "-b:a", "16k", "-vbr", "off", "-application", "audio",
-                  "-map_metadata", "-1", "-fflags", "+bitexact", "-flags:a", "+bitexact",
-                  "-n", str(encoded)], remaining(), runner)
-            streams, duration = _probe(encoded, ffprobe, runner, remaining())
-            if not any(s.get("codec_type") == "audio" and s.get("codec_name") == "opus"
-                       and s.get("channels") == 1 for s in streams):
-                raise MediaError("MEDIA_UNVERIFIED")
-            source_streams, _ = _probe(source, ffprobe, runner, remaining())
-            source_audio = next((s for s in source_streams if s.get("codec_type") == "audio"), {})
-            try:
-                source_duration = float(source_audio.get("duration"))
-            except (TypeError, ValueError, OverflowError):
-                source_duration = None
-            if source_duration is not None and math.isfinite(source_duration) and source_duration > 0:
-                _check_duration(duration, source_duration)
-            _decode(encoded, ffmpeg, runner, remaining())
-            attrs = _digest(encoded)
-            try:
-                os.link(encoded, output)
-            except FileExistsError:
-                raise MediaError("OUTPUT_CONFLICT") from None
-            return {"path": output.name, **attrs}
-    except MediaError:
-        raise
+        with tempfile.TemporaryDirectory(prefix=".media-", dir=output) as temporary:
+            stage = Path(temporary)
+            source_file = stage / "_source"
+            source_file.write_text(source_url + "\n", encoding="utf-8")
+            source_file.chmod(0o600)
+            av = kinds - {"subtitles"}
+            if av:
+                av_stage = stage / "av"
+                av_stage.mkdir()
+                try:
+                    _media_products(av_stage, output, source_file, source_url, av, ytdlp,
+                                    ffmpeg, ffprobe, runner, remaining, artifacts, fail)
+                except MediaError as error:
+                    for kind in MEDIA_KINDS:
+                        if kind in av:
+                            fail(kind, error)
+            if "subtitles" in kinds:
+                sub_stage = stage / "sub"
+                sub_stage.mkdir()
+                try:
+                    _subtitle_products(sub_stage, output, source_file, source_url, ytdlp, ffprobe,
+                                       runner, remaining, artifacts, fail)
+                except MediaError as error:
+                    fail("subtitles", error)
     except OSError:
-        raise MediaError("MEDIA_PROCESS_UNKNOWN") from None
-
-
-def _existing_receipt(output_dir, source_key, kind, subtitles):
-    receipt = output_dir / "media-receipt.json"
-    if not receipt.exists():
-        return None
-    try:
-        if receipt.is_symlink() or not receipt.is_file() or receipt.stat().st_size > 65536:
-            raise ValueError()
-        data = json.loads(receipt.read_text(encoding="utf-8"))
-        if (data.get("source_sha256") != source_key or data.get("kind") != kind
-                or data.get("subtitles") is not subtitles or not data.get("artifacts")):
-            raise MediaError("OUTPUT_CONFLICT")
-        if data.get("fragment_policy") != "abort":
-            raise MediaError("MEDIA_UNVERIFIED")
-        verified = []
-        names = {"media-receipt.json"}
-        for item in data["artifacts"]:
-            name = item["path"]
-            if (not isinstance(name, str) or not name or Path(name).name != name or
-                    name in names):
-                raise MediaError("OUTPUT_CONFLICT")
-            names.add(name)
-            path = output_dir / name
-            if path.is_symlink() or not path.is_file() or _digest(path) != {
-                    "size": item["size"], "sha256": item["sha256"]}:
-                raise MediaError("OUTPUT_CONFLICT")
-            verified.append(item)
-        actual = {path.name for path in output_dir.iterdir()}
-        if actual != names:
-            raise MediaError("OUTPUT_CONFLICT")
-        return verified
-    except MediaError:
-        raise
-    except Exception:
-        raise MediaError("OUTPUT_CONFLICT") from None
-
-
-def download_media(source_url, kind, output_dir, subtitles=False,
-                   ytdlp=None, runner=subprocess.run, timeout=MAX_RUNTIME_SECONDS,
-                   source_identity_sha256=None):
-    """Download one video/audio item, validate decode, and reuse exact receipts."""
-    validate_source_url(source_url, resolve=False)
-    if kind not in ("video", "audio") or type(subtitles) is not bool:
-        raise MediaError("INPUT_INVALID")
-    if not 1 <= timeout <= MAX_RUNTIME_SECONDS:
-        raise MediaError("TIME_BUDGET_INVALID")
-    output_dir = Path(output_dir)
-    try:
-        if output_dir.exists():
-            if output_dir.is_symlink() or not output_dir.is_dir():
-                raise MediaError("OUTPUT_CONFLICT")
-        else:
-            output_dir.mkdir(mode=0o700, parents=True)
-        output_dir.chmod(0o700)
-    except (OSError, ValueError):
         raise MediaError("OUTPUT_UNAVAILABLE") from None
-    if source_identity_sha256 is not None:
-        if (not isinstance(source_identity_sha256, str) or
-                re.fullmatch(r"[0-9a-f]{64}", source_identity_sha256) is None):
-            raise MediaError("INPUT_INVALID")
-        source_key = source_identity_sha256
-    else:
-        source_key = hashlib.sha256(source_url.encode("utf-8")).hexdigest()
-    reused = _existing_receipt(output_dir, source_key, kind, subtitles)
-    if reused:
-        return {"status": "reused", "artifacts": reused}
-    if any(output_dir.iterdir()):
-        raise MediaError("OUTPUT_CONFLICT")
-    validate_source_url(source_url)
-
-    ffmpeg = shutil.which("ffmpeg")
-    ffprobe = shutil.which("ffprobe")
-    if not ffmpeg or not ffprobe:
-        raise MediaError("MEDIA_RUNTIME_UNAVAILABLE")
-    if ytdlp is None:
-        candidate = Path.home() / ".local/share/session-actions/media/venv/bin/yt-dlp"
-        ytdlp = str(candidate) if candidate.is_file() else shutil.which("yt-dlp")
-    if not ytdlp or not os.path.isabs(ytdlp):
-        raise MediaError("MEDIA_RUNTIME_UNAVAILABLE")
-
-    started = time.monotonic()
-    url_file = None
-    try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n",
-                                         prefix=".media-source-", dir=output_dir,
-                                         delete=False) as source:
-            os.chmod(source.name, 0o600)
-            source.write(source_url + "\n")
-            url_file = source.name
-        args = [ytdlp, "--ignore-config", "--no-progress", "--no-warnings",
-                "--no-playlist", "--abort-on-unavailable-fragments", "--no-simulate",
-                "--print", "after_move:MEDIA_DURATION:%(duration)j",
-                "--restrict-filenames", "--trim-filenames", "120",
-                "--output", "%(id)s.%(ext)s", "--paths", str(output_dir),
-                "--batch-file", url_file]
-        if kind == "video":
-            args += ["--format", "bv*+ba/b", "--merge-output-format", "mp4"]
-        else:
-            args += ["--format", "ba/b"]
-        if subtitles:
-            args += ["--write-subs", "--write-auto-subs", "--sub-langs", "all"]
-        remaining = max(1, timeout - int(time.monotonic() - started))
-        expected_duration = _source_duration(_run(args, remaining, runner))
-        files = sorted(output_dir.iterdir())
-        source_media = [p for p in files if p.is_file() and not p.is_symlink()
-                        and p.name != Path(url_file).name
-                        and p.suffix.lower() not in (".vtt", ".srt", ".ass", ".lrc")]
-        if len(source_media) != 1:
-            raise MediaError("MEDIA_UNVERIFIED")
-        media = source_media[0]
-        streams, duration = _probe(media, ffprobe, runner,
-                             max(1, timeout - int(time.monotonic() - started)))
-        _check_duration(duration, expected_duration)
-        if kind == "audio":
-            encoded = output_dir / (media.stem + ".normalized.opus")
-            remaining = max(1, timeout - int(time.monotonic() - started))
-            extract_audio(media, encoded, runner=runner, timeout=remaining)
-            media.unlink()
-            media = encoded
-        else:
-            kinds = {s.get("codec_type") for s in streams}
-            if not {"video", "audio"} <= kinds:
-                raise MediaError("MEDIA_UNVERIFIED")
-            _decode(media, ffmpeg, runner,
-                    max(1, timeout - int(time.monotonic() - started)))
-        outputs = []
-        for path in sorted(output_dir.iterdir()):
-            if path.name in (Path(url_file).name, "media-receipt.json"):
-                continue
-            if path.is_symlink() or not path.is_file() or path.name.endswith((".part", ".ytdl")):
-                raise MediaError("MEDIA_UNVERIFIED")
-            attrs = _digest(path)
-            outputs.append({"path": path.name, **attrs})
-        if not outputs or not any(item["path"] == media.name for item in outputs):
-            raise MediaError("MEDIA_UNVERIFIED")
-        receipt = {"source_sha256": source_key, "kind": kind,
-                   "subtitles": subtitles, "fragment_policy": "abort", "artifacts": outputs}
-        target = output_dir / "media-receipt.json"
-        with target.open("x", encoding="utf-8") as out:
-            os.chmod(target, 0o600)
-            json.dump(receipt, out, separators=(",", ":"), sort_keys=True)
-        return {"status": "downloaded", "artifacts": outputs}
-    except MediaError:
-        raise
-    except Exception:
-        raise MediaError("MEDIA_PROCESS_UNKNOWN") from None
-    finally:
-        if url_file:
-            try:
-                os.unlink(url_file)
-            except OSError:
-                pass
-
-
-def main():
-    if len(sys.argv) == 2 and sys.argv[1] == "prepare":
-        try:
-            path = prepare_media_runtime()
-            print("MEDIA_RUNTIME_READY yt-dlp=" + YTDLP_VERSION)
-            return 0
-        except MediaError as error:
-            print("MEDIA_RUNTIME_UNAVAILABLE:" + str(error), file=sys.stderr)
-            return 2
-    args = sys.argv[1:]
-    source_identity = None
-    if "--source-identity-sha256" in args:
-        index = args.index("--source-identity-sha256")
-        if index + 1 >= len(args):
-            print("MEDIA_DOWNLOAD_FAILED:USAGE", file=sys.stderr)
-            return 2
-        source_identity = args[index + 1]
-        del args[index:index + 2]
-    if len(args) not in (3, 4):
-        print("MEDIA_DOWNLOAD_FAILED:USAGE", file=sys.stderr)
-        return 2
-    source, kind, output = args[:3]
-    subtitles = len(args) == 4 and args[3] == "--subtitles"
-    if len(args) == 4 and not subtitles:
-        print("MEDIA_DOWNLOAD_FAILED:USAGE", file=sys.stderr)
-        return 2
-    try:
-        if source == "-":
-            source = sys.stdin.readline(MAX_URL + 2).rstrip("\r\n")
-            if len(source) > MAX_URL or sys.stdin.read(1):
-                raise MediaError("SOURCE_INVALID")
-        result = download_media(source, kind, output, subtitles=subtitles,
-                                source_identity_sha256=source_identity)
-        print("MEDIA_DOWNLOAD_" + result["status"].upper() +
-              " artifacts=" + str(len(result["artifacts"])))
-        return 0
-    except MediaError as error:
-        print("MEDIA_DOWNLOAD_FAILED:" + str(error), file=sys.stderr)
-        return 2
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+    return {"artifacts": artifacts, "failures": failures}

@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
-kind="${1:-}"
-[[ "$kind" == media-download && "$#" == 1 ]] || exit 2
+[[ "$#" == 0 ]] || exit 2
 [[ "${ATTEMPT_ID:-}" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$ ]]
 [[ "${RUNNER_TEMP:-}" == /* && -d "$RUNNER_TEMP" ]]
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -43,7 +42,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 mkdir -m 700 "$task_dir/output" "$task_dir/secret" "$report_dir"
 install -m 600 "$TASK_RESULT_FILE" "$report_file"
-TASK_RESULT_FILE="$report_file" python3 "$repo/.github/scripts/artifact_task.py" prepare "$kind" "$task_dir/request.json"
+TASK_RESULT_FILE="$report_file" python3 "$repo/.github/scripts/artifact_task.py" prepare "$task_dir/request.json"
 printf '%s' "$RCLONE_CONFIG_CONTENT" > "$task_dir/secret/rclone.conf"
 unset RCLONE_CONFIG_CONTENT
 # Builds receive neither source input nor runtime credentials.
@@ -66,7 +65,7 @@ armed=1
 common=(--rm --network "$network" --dns 1.1.1.1
   --sysctl net.ipv6.conf.all.disable_ipv6=1
   --cap-drop ALL --security-opt no-new-privileges:true
-  --read-only --user "$(id -u):$(id -g)" --env HOME=/tmp --workdir /tmp
+  --read-only --user "$(id -u):$(id -g)" --env HOME=/tmp --env MEDIA_TASK_END --workdir /tmp
   --volume "$repo/.github/scripts:/app:ro"
   --volume "$task_dir/request.json:/request.json:ro")
 # The producer receives neither the signed report nor cloud credentials.
@@ -75,7 +74,7 @@ python3 "$repo/.github/scripts/artifact_task_report.py" stage "$report_file" pro
 set +e
 producer_output="$(docker run "${common[@]}" --tmpfs /tmp:rw,nosuid,nodev,size=512m --shm-size=512m \
   --volume "$task_dir/output:/output:rw" "$source_image" \
-  python /app/artifact_task.py produce "$kind" /request.json /output 2>&1 |
+  python /app/artifact_task.py produce /request.json /output 2>&1 |
   grep -E '^ARTIFACT_TASK_(PRODUCE_OK|FAILED:[A-Z][A-Z0-9_]{0,79})$')"
 producer_status=$?
 set -e
@@ -86,8 +85,8 @@ if ((producer_status != 0)); then
   exit 2
 fi
 printf '%s\n' "$producer_output"
-artifact_count="$(find "$task_dir/output" -maxdepth 1 -type f ! -name "media-receipt.json" ! -name ".*" ! -name "*.part" ! -name "*.ytdl" -print0 | python3 -c 'import sys; print(sys.stdin.buffer.read().count(b"\0"))')"
-python3 "$repo/.github/scripts/artifact_task_report.py" produced "$report_file" "$artifact_count"
+# Inspect the producer's untrusted manifest before any cloud access.
+TASK_RESULT_FILE="$report_file" python3 "$repo/.github/scripts/artifact_task.py" produced "$task_dir/request.json" "$task_dir/output"
 # Only the trusted uploader receives the report and cloud credentials.
 phase=upload
 python3 "$repo/.github/scripts/artifact_task_report.py" stage "$report_file" upload
@@ -96,6 +95,6 @@ docker run "${common[@]}" --tmpfs /tmp:rw,nosuid,nodev,size=32m \
   --volume "$task_dir/secret:/secret:rw" \
   --volume "$report_dir:/report:rw" --env TASK_RESULT_FILE=/report/result.json \
   --env DOWNLOAD_REMOTE_PATH --env DOWNLOAD_RCLONE_CONFIG=/secret/rclone.conf \
-  "$upload_image" python /app/artifact_task.py upload "$kind" /request.json /output
+  "$upload_image" python /app/artifact_task.py upload /request.json /output
 phase=complete
 echo 'ARTIFACT_TASK_FULLY_VERIFIED'

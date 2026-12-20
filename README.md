@@ -70,14 +70,10 @@ status, stage, summary and recovery condition. This does not replace or alter
 the physical GitHub Run status. It does not publish a Workflow Plan or grant
 repository write access.
 
-### Reusable media and artifact helpers (Spec #200)
+### Document packaging and cloud delivery
 
-The Actions repository contains reusable media download, compact Markdown
-packaging, and verified cloud upload helpers. `media_download.py prepare` installs
-the pinned download tool only when explicitly requested; ordinary Session startup does not install it. The media command accepts a source URL
-from stdin (`-`) so signed query strings need not appear in shell history or
-process arguments. Its receipt records only a source identity hash and verified
-file hashes.
+The document packaging and upload helpers are used independently of Media
+Download. Their callers keep their own source and authorization boundaries.
 
 `markdown_package.py` packages an already-exported Markdown document and only
 its referenced local images as deterministic `archive.zip`, with
@@ -106,33 +102,43 @@ a private archive dependency). Unsupported remote backends are rejected.
 
 Feishu raster asset verification uses Pillow (already a private archive dependency); install it only when exporting documents.
 
-The public `media-download` Task accepts public HTTPS sources without query
-strings or credentials and a relative destination under the Owner-approved
-`DOWNLOAD_REMOTE_PATH`. It produces video or normalized Opus audio and optional
-subtitles. The isolated source container receives neither a personal Profile
-nor cloud credentials. A separate uploader saves directly to the cloud drive
-and verifies content using the existing rclone store. No GitHub Artifact
-contains source content.
+### Media Download (Spec #274)
 
-The Task returns a signed business report separately from the physical GitHub
-Run status, following the existing Cloud Transfer report semantics. Status is `succeeded`, `failed` or `unknown`; outcome is `uploaded`,
-`partial`, `failed` or `unknown`. The report records new uploads,
-identical existing files, a bounded
-list of verified filenames, the failed or uncertain file, a safe reason code
-and the recovery condition. Upload stops at the first failure or unknown
-result; reconcile an unknown destination before retrying. Workflow exposes
-this report only when a Published Plan explicitly selects the Task output.
-Changing the declared output schema changes the reviewed Action contract. The report does not replace the physical Run
-status or authorize downstream Workflow steps; both are evaluated separately.
+Supply public HTTPS links, select the products, and choose a relative cloud
+directory. The public Task accepts only:
+
+| Input | Value |
+| --- | --- |
+| `urls` | One public media URL per line in the Portal (a nonempty string array). Ordinary query parameters are preserved. Do not submit signed/private links, credentials, cookies or tokens. |
+| `media` | Any nonempty selection of **Video**, **Audio**, **Subtitles**; defaults to Video. On the wire use `["video","audio","subtitles"]` or a subset. |
+| `path` | A directory relative to the Owner-approved `DOWNLOAD_REMOTE_PATH`; for example, `Downloads/Media`. This is an example, not a default or additional grant. |
+
+Video keeps an available sound track; silent videos are valid. Audio keeps
+the best available audio or is remuxed without re-encoding. There is no fixed
+container, bitrate, channel count or output language. Subtitles alone do not
+request audio/video. A URL denotes one item, not a playlist or channel.
+Access restrictions are not bypassed. The download environment lacks both
+cloud credentials and a browser Profile; the separate uploader verifies
+delivered content and does not overwrite conflicting files.
+
+Check the signed Task output, not just the physical GitHub Run. Complete
+delivery includes already-present identical files. Requested products that
+could not be delivered are reported; confirmed outputs are retained when
+another source or product fails. A known mixed result is `partial`; an
+uncertain external write is `unknown`. Check the affected destination before
+any retry. Bounded evidence does not list every file in a large batch.
+Historical Plans and the separately pinned archive consumer are not migrated
+by modifying this declaration. No production Plan or storage root is
+created during implementation.
 
 ### Retired Tasks (Spec #265)
 
 The six retired GitHub Task definitions no longer accept new runs from this
 catalog: `web-screenshot`, `web-screenshot-file`, `feishu-export`,
 `feishu-export-file`, `notion-backup` and `file-archive`. Historical runs and
-already stored Notion backups are not removed by source retirement. Shared
-offline document conversion and media helpers remain available to the independently maintained
-Yitang Archive; they are not public Workflow Tasks.
+already stored Notion backups are not removed by source retirement. Shared offline document conversion is retained. The independently maintained
+Yitang Archive remains on its own pinned Actions revision; current Media
+Download does not provide its former specialized audio conversion API.
 
 Existing Notion archives remain recoverable without the retired Task. To
 recover, use `gpg --output notion.tar --decrypt ARCHIVE.tar.gpg`, enter the

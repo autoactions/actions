@@ -10,6 +10,7 @@ from pathlib import Path
 STAGES = {"validate", "prepare", "produce", "upload", "complete"}
 UNKNOWN_CODES = {"REMOTE_UNKNOWN", "REMOTE_UNVERIFIED", "R2_OUTCOME_UNKNOWN"}
 MAX_REPORT_BYTES = 3500
+BATCH_FIELDS = {"failed_count", "failures", "failures_truncated"}
 
 
 def _default():
@@ -32,10 +33,17 @@ def _name(value, limit=48):
     name = Path(str(value)).name
     name = "".join("_" if ord(char) < 32 or ord(char) == 127 else char
                    for char in name).strip() or "unknown"
-    if len(name) > limit:
+    # Bound serialized bytes, not just Unicode code points (emoji can occupy
+    # twelve bytes in ensure_ascii JSON). Retain the fingerprint and extension.
+    encoded_size = lambda text: len(json.dumps(text, ensure_ascii=True)) - 2
+    if len(name) > limit or encoded_size(name) > 192:
         suffix = Path(name).suffix[:12]
         marker = "~" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:8]
-        name = name[:max(1, limit - len(marker) - len(suffix))] + marker + suffix
+        tail = marker + suffix
+        head = name[:max(1, limit - len(tail))]
+        while head and encoded_size(head + tail) > 192:
+            head = head[:-1]
+        name = head + tail
     return name
 
 
@@ -47,6 +55,7 @@ def _read(path):
         value = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(value, dict):
             report.update({key: value[key] for key in report if key in value})
+            report.update({key: value[key] for key in BATCH_FIELDS if key in value})
             if report["stage"] == "complete" and report["status"] == "succeeded":
                 for key in ("file_key", "size_bytes", "sha256"):
                     if key in value:
@@ -58,11 +67,12 @@ def _read(path):
 
 def _refresh(report):
     verified = report["uploaded_count"] + report["skipped_count"]
+    failed = report.get("failed_count", 0)
     if report["unknown_file"] or report["reason"] in UNKNOWN_CODES:
         report["status"] = "unknown"
-        report["outcome"] = "partial" if verified else "unknown"
+        report["outcome"] = "partial" if verified and "failed_count" not in report else "unknown"
         report["resume_condition"] = "reconcile_original_attempt_no_replay"
-    elif report["failed_file"] or report["reason"]:
+    elif failed or report["failed_file"] or report["reason"]:
         report["status"] = "failed"
         report["outcome"] = "partial" if verified else "failed"
         report["resume_condition"] = (
@@ -79,7 +89,12 @@ def _refresh(report):
             "rerun_task_after_review" if report["stage"] == "upload" and verified else ""
         )
 
-    if report["status"] == "succeeded":
+    if failed and report["status"] == "failed":
+        report["summary"] = (
+            f"已核验 {verified}/{report['artifact_count']} 个已生成文件；"
+            f"{failed} 项失败或缺失，{report['not_attempted_count']} 个文件未尝试。"
+        )
+    elif report["status"] == "succeeded":
         report["summary"] = (
             f"已核验 {verified} 个文件（新上传 {report['uploaded_count']}，"
             f"已存在 {report['skipped_count']}）。"
@@ -192,27 +207,18 @@ def set_stage(path, stage):
     _write(target, report)
 
 
-def produced(path, names):
+def produced(path, names, *, failures=None):
     report = _default()
     report["stage"] = "produce"
     report["artifact_count"] = len(names)
     report["not_attempted_count"] = len(names)
+    if failures is not None:
+        report.update(failed_count=len(failures), failures=failures[:4],
+                      failures_truncated=len(failures) > 4)
+        if failures:
+            report["reason"] = "MEDIA_PRODUCTS_INCOMPLETE"
     _refresh(report)
     _write(_path(path), report)
-
-
-def produced_count(path, count):
-    count = max(0, int(count))
-    if count == 0:
-        fail(path, "produce", "ARTIFACT_UNVERIFIED")
-        return False
-    report = _default()
-    report["stage"] = "produce"
-    report["artifact_count"] = count
-    report["not_attempted_count"] = report["artifact_count"]
-    _refresh(report)
-    _write(_path(path), report)
-    return True
 
 
 def begin_upload(path, name, remaining):
@@ -256,6 +262,24 @@ def record_upload(path, name, status, remaining, *, file_reference=None):
     _write(target, report)
 
 
+def record_batch_failure(path, name, reason, remaining, diagnostic):
+    target = _path(path)
+    report = _read(target)
+    report["stage"] = "upload"
+    report["unknown_file"] = ""
+    report["failed_file"] = _name(name)
+    report["not_attempted_count"] = remaining
+    report["reason"] = reason
+    report["failed_count"] = report.get("failed_count", 0) + 1
+    entries = report.setdefault("failures", [])
+    if len(entries) < 4:
+        entries.append(diagnostic)
+    else:
+        report["failures_truncated"] = True
+    _refresh(report)
+    _write(target, report)
+
+
 def has_current_file(path=None):
     return bool(_read(_path(path))["unknown_file"])
 
@@ -265,7 +289,8 @@ def fail(path, stage, reason, unknown=False):
     report = _read(target)
     verified = report["uploaded_count"] + report["skipped_count"]
     if (not unknown and report["artifact_count"] and
-            verified == report["artifact_count"] and not report["failed_file"]
+            verified == report["artifact_count"] and not report.get("failed_count")
+            and not report["failed_file"]
             and not report["unknown_file"]):
         complete(target)
         return
@@ -288,7 +313,7 @@ def complete(path=None):
     report = _read(target)
     verified = report["uploaded_count"] + report["skipped_count"]
     if (not report["artifact_count"] or verified != report["artifact_count"]
-            or report["failed_file"] or report["unknown_file"]):
+            or report.get("failed_count") or report["failed_file"] or report["unknown_file"]):
         raise ValueError("artifact delivery is not fully verified")
     report["stage"] = "complete"
     report["reason"] = ""
@@ -322,8 +347,6 @@ def main():
     if len(sys.argv) == 4 and sys.argv[1] == "stage":
         set_stage(sys.argv[2], sys.argv[3])
         return 0
-    if len(sys.argv) == 4 and sys.argv[1] == "produced":
-        return 0 if produced_count(sys.argv[2], sys.argv[3]) else 2
     if len(sys.argv) == 4 and sys.argv[1] == "interrupted":
         interrupted(sys.argv[2], sys.argv[3])
         return 0

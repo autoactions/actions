@@ -715,6 +715,31 @@ class SessionWorkflowInvariants(unittest.TestCase):
         self.assertIn("default: aria2", source)
         self.assertNotIn('"tool"', rules_line)
 
+    def test_media_download_declares_public_batch_fields_and_blocks_known_private_links(self):
+        import json
+        import re
+        text = (ROOT / ".github/workflows/media-download.yml").read_text()
+        inputs = text.split("    inputs:\n", 1)[1].split("\nenv:", 1)[0]
+        self.assertEqual(re.findall(r"^      (\w+):$", inputs, re.M),
+                         ["attempt_id", "dispatch_id", "capability_id", "urls", "media", "path"])
+        self.assertIn("""default: '["video"]'""", inputs)
+        row = next(row for row in text.splitlines() if row.startswith("  WORKFLOW_ACTION_INPUT_RULES: "))
+        rules = json.loads(row.split(": ", 1)[1].strip("'"))
+        self.assertEqual(rules["media"], {"type": "array", "minItems": 1,
+                         "items": {"type": "string", "enum": ["video", "audio", "subtitles"]}})
+        self.assertNotIn("default", rules["path"])
+        self.assertEqual(rules["path"]["examples"], ["Downloads/Media"])
+        accepts = re.compile(rules["urls"]["items"]["pattern"]).search
+        for public in ["https://public.example/movie?v=clip&lang=zh",
+                       "https://public.example/media?query=public%20video",
+                       "https://public.example/media?%E8%AA%9E=zh"]:
+            self.assertIsNotNone(accepts(public))
+        for private in ["https://user:dummy@public.example/file",
+                        "https://public.example/file?x=1&X-Amz-Signature=dummy",
+                        "https://public.example/file?session_cookie=dummy",
+                        "https://public.example/file?access%5Ftoken=dummy"]:
+            self.assertIsNone(accepts(private))
+
     def test_openlist_startup_preserves_persistent_database_and_serialization(self):
         startup = (ROOT / ".github/scripts/start-openlist.sh").read_text()
         session = (ROOT / ".github/workflows/openlist.yml").read_text()

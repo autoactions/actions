@@ -116,6 +116,33 @@ class ArtifactUploadTests(unittest.TestCase):
         self.assertEqual(b"first archive",
                          self.backend.files["Downloads/spec200/archive.zip"])
 
+    def test_media_manifest_digest_mismatch_refuses_remote_operations(self):
+        original_digest = hashlib.sha256(self.source.read_bytes()).hexdigest()
+        self.source.write_bytes(b"other archive")
+        with self.assertRaisesRegex(UploadError, "LOCAL_UNVERIFIED"):
+            self.store.upload(self.source, "koofr:Downloads/media/archive.zip",
+                              expected_sha256=original_digest)
+        self.assertEqual(self.backend.calls, [])
+
+    def test_media_checkpoints_only_when_about_to_create(self):
+        target = "koofr:Downloads/media/archive.zip"
+        digest = hashlib.sha256(self.source.read_bytes()).hexdigest()
+        checkpoints = []
+        def before_create():
+            checkpoints.append([call[0] for call in self.backend.calls])
+        self.backend.fail_listing = True
+        with self.assertRaisesRegex(UploadError, "REMOTE_PRECHECK_FAILED"):
+            self.store.upload(self.source, target, expected_sha256=digest, before_create=before_create)
+        self.assertEqual(checkpoints, [])
+        self.backend.fail_listing = False
+        self.backend.calls.clear()
+        self.assertEqual(self.store.upload(self.source, target, expected_sha256=digest,
+                                           before_create=before_create), "verified")
+        self.assertEqual(checkpoints, [["mkdir", "lsjson"]])
+        self.assertEqual(self.store.upload(self.source, target, expected_sha256=digest,
+                                           before_create=before_create), "skipped")
+        self.assertEqual(checkpoints, [["mkdir", "lsjson"]])
+
     def test_same_size_different_content_is_conflict_without_write(self):
         target = "koofr:Downloads/spec200/archive.zip"
         self.backend.files["Downloads/spec200/archive.zip"] = b"other archive"
