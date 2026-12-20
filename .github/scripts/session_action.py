@@ -151,9 +151,9 @@ def start():
     if os.getenv("GITHUB_WORKFLOW") == "ubuntu":
         choice = os.getenv("SESSION_BROWSER_PROFILE_DIRECTORY", "")
         if choice:
-            from session_browser_cache import valid_profile_directory
-            if os.getenv("SESSION_TAILSCALE_HOSTNAME") != "session-ubuntu" or not valid_profile_directory(choice):
-                raise action.SafeProtocolError("invalid_fixed_ubuntu_profile_directory")
+            from session_browser_cache import ubuntu_profile_reader, valid_profile_directory
+            if not ubuntu_profile_reader() or not valid_profile_directory(choice):
+                raise action.SafeProtocolError("invalid_ubuntu_profile_directory")
 
 
 def mark_ready():

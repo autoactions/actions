@@ -96,6 +96,47 @@ fs.writeFileSync(destination, Buffer.concat([
                 cache.session_cache("save")
             self.assertFalse(encrypted.exists())
 
+    def test_opted_in_temporary_reader_restores_and_never_saves(self):
+        output = self.root / "output"
+        env = {"RUNNER_TEMP": str(self.root), "GITHUB_OUTPUT": str(output),
+               "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
+               "GITHUB_WORKFLOW": "ubuntu", "GITHUB_REPOSITORY": "autoactions/actions",
+               "ATTEMPT_ID": "fixture", "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1",
+               "SESSION_TAILSCALE_HOSTNAME": "sa-123-a1", "CACHE_RESTORE_OUTCOME": "success",
+               "SESSION_BROWSER_PROFILE_DIRECTORY": "Default"}
+        with patch.dict(os.environ, env):
+            self.set_key_env()
+            with patch.dict(os.environ, {"SESSION_BROWSER_PROFILE_DIRECTORY": ""}):
+                with self.assertRaises(ValueError):
+                    cache.session_cache("prepare")
+            with patch.dict(os.environ, {"SESSION_TAILSCALE_HOSTNAME": "sa-123-a2"}):
+                with self.assertRaises(ValueError):
+                    cache.session_cache("prepare")
+            cache.session_cache("prepare")
+            _, root, storage = cache.session_paths()
+            encrypted = storage / "profile.enc"
+            cache.save_closed_profile(self.profile, encrypted, self.scope, "122-1", self.key_value)
+            self.set_key_env()
+            with patch.object(cache, "chrome_version", return_value=(158, 0, 8127, 36)):
+                cache.session_cache("restore")
+            self.assertIn("restore_state=restored", output.read_text())
+            self.assertEqual((root / "browser-profile/Local State").read_bytes(), b"config")
+            with self.assertRaises(ValueError):
+                cache.session_cache("save")
+            self.assertFalse(encrypted.exists())
+
+    def test_default_can_start_empty_only_after_a_confirmed_cache_miss(self):
+        for state in ("download_failed", "miss"):
+            with tempfile.TemporaryDirectory(dir=self.root) as local, self.subTest(state=state):
+                with patch.dict(os.environ, {"RUNNER_TEMP": local,
+                        "SESSION_TAILSCALE_HOSTNAME": "session-ubuntu",
+                        "SESSION_BROWSER_PROFILE_DIRECTORY": "Default",
+                        "CACHE_RESTORE_STATE": state}):
+                    cache.select_profile()
+                    identity, root, _ = cache.session_paths()
+                    self.assertEqual((identity / "browser-profile-directory").read_text(), "Default\n")
+                    self.assertEqual((root / "browser-profile" / "Default").is_dir(), state == "miss")
+
     def test_newer_profile_is_not_published_or_overwritten(self):
         self.save()
         before = self.destination.read_bytes()

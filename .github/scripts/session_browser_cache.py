@@ -218,12 +218,23 @@ def confirm_cache_miss(prefixes):
 
 
 
+def ubuntu_profile_reader():
+    hostname = os.getenv("SESSION_TAILSCALE_HOSTNAME", "")
+    if hostname == "session-ubuntu":
+        return True
+    run, attempt = (os.getenv(name, "") for name in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"))
+    return (bool(re.fullmatch(r"[0-9]{1,20}", run) and re.fullmatch(r"[0-9]{1,6}", attempt))
+            and hostname == f"sa-{run}-a{attempt}"
+            and valid_profile_directory(os.getenv("SESSION_BROWSER_PROFILE_DIRECTORY", "")))
+
+
+
 def session_cache(mode):
     if mode not in ("prepare", "restore", "save"):
         raise ValueError("invalid operation")
     from github_action import reviewed_runner
     chrome = reviewed_runner("chrome")
-    ubuntu = reviewed_runner() and os.getenv("SESSION_TAILSCALE_HOSTNAME") == "session-ubuntu"
+    ubuntu = reviewed_runner() and ubuntu_profile_reader()
     if not (chrome or ubuntu) or (mode == "save" and not chrome):
         raise ValueError("browser Cache is writable only by Chrome Session")
     if mode == "restore" and os.getenv("CACHE_RESTORE_OUTCOME") != "success":
@@ -287,11 +298,17 @@ def valid_profile_directory(choice):
 
 def select_profile():
     choice = os.environ.get("SESSION_BROWSER_PROFILE_DIRECTORY", "")
-    if not valid_profile_directory(choice):
+    if not ubuntu_profile_reader() or not valid_profile_directory(choice):
         raise ValueError("Invalid native Chrome Profile directory")
-    identity, _, _ = session_paths()
+    identity, root, _ = session_paths()
     identity.mkdir(mode=0o700, exist_ok=True)
     private_directory(identity)
+    if choice == "Default" and os.getenv("CACHE_RESTORE_STATE") == "miss":
+        # A confirmed miss may start an empty local Default. An unavailable or
+        # failed restore is never treated as proof that a chosen Profile exists.
+        for directory in (root, root / "browser-profile", root / "browser-profile" / choice):
+            directory.mkdir(mode=0o700, exist_ok=True)
+            private_directory(directory)
     path = identity / "browser-profile-directory"
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w", encoding="ascii") as marker:

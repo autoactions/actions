@@ -194,7 +194,10 @@ starts on demand through the official Chrome DevTools MCP. Omit
 `profile_directory` for Chrome's default choice or use `Default` / `Profile N`
 to select a known native directory; Chrome's `chrome://version` page shows the
 directory name in Profile Path. Existing Ubuntu Sessions keep their original
-copy, and another fixed Ubuntu Session can use a different selection.
+copy. If a fixed Ubuntu Session is still busy, an explicitly selected
+Profile in a temporary Ubuntu Session opens another independent read-only
+consumer, using an ordinary free Session slot and a unique Tailnet name.
+Without a Profile selection, temporary Ubuntu behavior is unchanged.
 
 Chrome and Ubuntu use the same Runner-installed Chrome version and existing
 encrypted cache namespace and format; the independent Chrome container mounts

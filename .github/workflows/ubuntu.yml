@@ -46,7 +46,7 @@ on:
         required: false
 
       profile_directory:
-        description: Optional native Chrome directory in fixed Ubuntu (Default or Profile N)
+        description: Native Chrome directory (Default or Profile N); opts a temporary Ubuntu into read-only consumption
         type: string
         required: false
 
@@ -91,9 +91,9 @@ jobs:
       - name: Begin optional Ubuntu CLI installation without Secrets
         continue-on-error: true
         run: python3 .github/scripts/session_cli_prepare.py start
-      - name: Prepare fixed Ubuntu browser Cache
+      - name: Prepare Ubuntu read-only browser Cache
         id: browser_cache
-        if: ${{ inputs.session_mode == 'fixed' }}
+        if: ${{ inputs.session_mode == 'fixed' || inputs.profile_directory != '' }}
         continue-on-error: true
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
@@ -122,7 +122,9 @@ jobs:
           CACHE_RESTORE_OUTCOME: ${{ steps.browser_cache_download.outcome }}
         run: python3 .github/scripts/session_browser_cache.py restore
       - name: Select a requested native Chrome Profile
-        if: ${{ inputs.session_mode == 'fixed' && inputs.profile_directory != '' }}
+        if: ${{ inputs.profile_directory != '' }}
+        env:
+          CACHE_RESTORE_STATE: ${{ steps.browser_cache_restore.outputs.restore_state }}
         run: python3 .github/scripts/session_browser_cache.py select
       - name: Join private Tailnet (ephemeral OIDC identity)
         id: tailnet_join
@@ -162,8 +164,8 @@ jobs:
         env:
           SESSION_SYSTEM_PASSWORD: ${{ secrets.SESSION_SYSTEM_PASSWORD }}
         run: bash .github/scripts/ubuntu-ssh.sh
-      - name: Prepare Chinese fonts for fixed Ubuntu browser
-        if: ${{ inputs.session_mode == 'fixed' }}
+      - name: Prepare Chinese fonts for opted-in Ubuntu browser
+        if: ${{ inputs.session_mode == 'fixed' || inputs.profile_directory != '' }}
         continue-on-error: true
         timeout-minutes: 2
         shell: bash
