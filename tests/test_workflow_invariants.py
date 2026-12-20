@@ -664,9 +664,18 @@ class SessionWorkflowInvariants(unittest.TestCase):
                 source = (ROOT / f".github/workflows/{name}.yml").read_text()
                 line = next(line for line in source.splitlines()
                             if line.startswith("  WORKFLOW_ACTION_INPUT_RULES: "))
-                self.assertEqual(json.loads(line.split(": ", 1)[1].strip("'")), {
-                    "duration_minutes": {"type": "integer", "minimum": 1, "maximum": 300},
-                })
+                rules = json.loads(line.split(": ", 1)[1].strip("'"))
+                self.assertEqual(rules.pop("duration_minutes"),
+                                 {"type": "integer", "minimum": 1, "maximum": 300})
+                if name == "ubuntu":
+                    import re
+                    selector = rules.pop("profile_directory")
+                    self.assertEqual(selector["maxLength"], 17)
+                    for value in ("Default", "Profile 1", "Profile 123456789"):
+                        self.assertIsNotNone(re.search(selector["pattern"], value))
+                    for value in ("Profile 00", "Profile 1\n", "../Default"):
+                        self.assertIsNone(re.search(selector["pattern"], value))
+                self.assertEqual(rules, {})
                 self.assertIn("      duration_minutes:\n        description: Session lifetime (minutes)\n        type: number\n        default: 300\n        required: false", source)
                 self.assertIn("timeout-minutes: 360", source)
 
