@@ -33,6 +33,17 @@ class ChromeShutdownTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 chrome.profile_closed(self.profile)
 
+    def test_auto_removed_container_between_listing_and_inspection(self):
+        failure = subprocess.CalledProcessError(1, "inspect")
+        with patch.object(chrome, "command", side_effect=["owned", failure, ""]):
+            self.assertIsNone(chrome.owned_container())
+
+    def test_inspection_failure_with_container_still_present_is_not_absence(self):
+        failure = subprocess.CalledProcessError(1, "inspect")
+        with patch.object(chrome, "command", side_effect=["owned", failure, "owned"]):
+            with self.assertRaises(subprocess.CalledProcessError):
+                chrome.owned_container()
+
     def test_valid_receipt_cannot_authenticate_a_still_locked_profile(self):
         self.receipt.write_text("0\n")
         self.receipt.chmod(0o600)
