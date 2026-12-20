@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github" / "script
 import session_chrome as chrome
 
 
+@unittest.skipUnless(sys.platform == 'linux', 'Linux Chrome Session container lifecycle')
 class ChromeShutdownTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

@@ -208,10 +208,13 @@ A confirmed cache miss permits an empty Profile. A download, authentication or
 version failure does not publish a replacement archive; ordinary Ubuntu
 Shell work remains available. GitHub cache eviction can require a fresh login.
 
-Before activating the paired change, confirm the previous Ubuntu writer Jobs
-are physically finished, the encrypted cache is restorable and both Actions'
-dispatch pins point at the approved execution source. Source merging does
-not sync the execution repository, publish, or grant rollout authorization.
+Before cutover, verify that the compatible RCA Worker normal-stop adapter is
+live before synchronizing this execution workflow, that the previous Ubuntu
+writers are physically finished, and that the encrypted cache is restorable.
+Verify both Actions' actual dispatch pins before reopening admission. If
+reverting the RCA Worker to its old helper path, first restore the prior
+execution revision and drain Runners started with the new path. Source merges
+do not synchronize or publish production.
 
 ### Ubuntu Session idle return (Spec #187)
 
@@ -225,12 +228,13 @@ deferred and retried on the existing check cycle.
 
 ### Ubuntu Session normal stop (Spec #155)
 
-When authorized to end a fixed Ubuntu Session, submit one short RCA Shell
-command using a unique non-secret request ID (reuse that ID if the command
-outcome is uncertain):
+The Owner page keeps the existing normal Stop. On an execution revision that
+stages the new helper, an authorized operator can also submit one short RCA
+Shell command using a unique non-secret request ID (reuse that ID if the
+command outcome is uncertain):
 
 ```sh
-python3 "$RUNNER_TEMP/session-rca/browser-gui-tools/session_idle.py" request-stop finish-work
+python3 "$RUNNER_TEMP/session-rca/normal-stop/session_idle.py" request-stop finish-work
 ```
 
 The command returns immediately; `pending` is only request admission.

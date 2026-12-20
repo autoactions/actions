@@ -3,6 +3,7 @@ import ast
 from pathlib import Path
 import textwrap
 import re
+import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -134,6 +135,31 @@ class SessionWorkflowInvariants(unittest.TestCase):
         self.assertNotIn("secrets.", step)
         for name in WORKFLOWS[1:]:
             self.assertNotIn("fonts-noto-cjk", (ROOT / ".github/workflows" / (name + ".yml")).read_text())
+
+    @unittest.skipUnless(sys.platform == 'linux', 'Ubuntu Runner Bash and POSIX modes')
+    def test_fixed_ubuntu_installs_only_the_normal_stop_helper(self):
+        import os
+        import stat
+        import subprocess
+        import tempfile
+        import textwrap
+
+        ubuntu = (ROOT / ".github/workflows/ubuntu.yml").read_text()
+        step = ubuntu.split("      - name: Stage fixed Ubuntu normal-stop helper\n", 1)[1]
+        step = step.split("      - name: ", 1)[0]
+        self.assertIn("inputs.session_mode == 'fixed'", step)
+        commands = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        with tempfile.TemporaryDirectory(prefix="stop helper ") as run:
+            subprocess.run(["bash", "-c", commands], cwd=ROOT,
+                           env={**os.environ, "RUNNER_TEMP": run}, check=True)
+            identity = Path(run) / "session-rca"
+            normal_stop = identity / "normal-stop"
+            self.assertEqual({p.name for p in identity.iterdir()}, {"normal-stop"})
+            self.assertEqual(stat.S_IMODE(normal_stop.stat().st_mode), 0o700)
+            self.assertEqual({p.name for p in normal_stop.iterdir()}, {"session_idle.py", "github_action.py"})
+            for helper in normal_stop.iterdir():
+                self.assertEqual(stat.S_IMODE(helper.stat().st_mode), 0o600)
+                self.assertEqual(helper.read_bytes(), (ROOT / ".github/scripts" / helper.name).read_bytes())
 
     def test_release_token_is_scoped_to_rca_bootstrap(self):
         for name in ("ubuntu", "windows"):
