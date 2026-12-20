@@ -184,8 +184,8 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          install -d -m 700 "$RUNNER_TEMP/session-rca" "$RUNNER_TEMP/session-rca/browser-gui-tools"
-          install -m 600 .github/scripts/{session_idle.py,github_action.py} "$RUNNER_TEMP/session-rca/browser-gui-tools/"
+          install -d -m 700 "$RUNNER_TEMP/session-rca" "$RUNNER_TEMP/session-rca/normal-stop"
+          install -m 600 .github/scripts/{session_idle.py,github_action.py} "$RUNNER_TEMP/session-rca/normal-stop/"
       - name: Start optional reviewed Session RCA after signed Ready
         id: rca_bootstrap
         continue-on-error: true
