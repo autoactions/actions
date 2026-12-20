@@ -70,8 +70,7 @@ fs.writeFileSync(destination, Buffer.concat([
         env = {"SESSION_CACHE_KEY": self.key_value, "PATH": os.defpath + ":/usr/local/bin"}
         subprocess.run(["node", "-e", script, str(source), str(destination), scope], env=env, check=True)
 
-    def test_fixed_session_restore_then_save_requires_current_stop_and_clean_marker(self):
-        from unittest.mock import patch
+    def test_ubuntu_is_restore_only_and_does_not_prepare_an_archive(self):
         output = self.root / "output"
         env = {"RUNNER_TEMP": str(self.root), "GITHUB_OUTPUT": str(output),
                "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
@@ -82,64 +81,20 @@ fs.writeFileSync(destination, Buffer.concat([
         with patch.dict(os.environ, env):
             self.set_key_env()
             cache.session_cache("prepare")
-            prepared = output.read_text()
-            self.assertIn("enabled=1", prepared)
-            self.assertIn("rca-fixed-ubuntu-chrome-aead2-", prepared)
-            self.assertIn("legacy_prefix=rca-fixed-ubuntu-chrome-aead1-", prepared)
             _, root, storage = cache.session_paths()
             encrypted = storage / "profile.enc"
             cache.save_closed_profile(self.profile, encrypted, self.scope, "122-1", self.key_value)
             self.set_key_env()
             with patch.object(cache, "chrome_version", return_value=(158, 0, 8127, 36)):
                 cache.session_cache("restore")
-            self.assertIn("can_save=1", output.read_text())
-            profile = root / "browser-profile"
+            self.assertIn("restore_state=restored", output.read_text())
             self.assertFalse(encrypted.exists())
+            profile = root / "browser-profile"
             self.assertEqual((profile / "Local State").read_bytes(), b"config")
-            marker = profile.with_suffix(".clean-close")
-            self.assertEqual(marker.read_bytes(), b"closed\n")
-            self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
-            # Any newly admitted writer invalidates restored clean evidence.
-            marker.unlink()
-            with patch("session_idle.read_agent", return_value={"state":"idle"}), \
-                 patch("session_idle.ssh_state", return_value="clear"), \
-                 patch("session_idle.exchange", return_value="busy"):
-                self.set_key_env()
+            (profile / "local-consumer-write").write_text("not persisted")
+            with self.assertRaises(ValueError):
                 cache.session_cache("save")
-                self.assertFalse(encrypted.exists())
-            with patch("session_idle.read_agent", return_value={"state":"idle"}), \
-                 patch("session_idle.ssh_state", return_value="clear"), \
-                 patch("session_idle.exchange", return_value="ready"):
-                self.set_key_env()
-                cache.session_cache("save")
-                self.assertFalse(encrypted.exists())
-                marker = profile.with_suffix(".clean-close")
-                marker.write_bytes(b"closed\n")
-                marker.chmod(0o600)
-                with patch("ubuntu_browser_gui.ManualBrowser.status", return_value={"state":"ready"}):
-                    self.set_key_env()
-                    cache.session_cache("save")
-                    self.assertFalse(encrypted.exists())
-                with patch("ubuntu_browser_gui.ManualBrowser.status", return_value={"state":"absent"}):
-                    self.set_key_env()
-                    cache.session_cache("save")
-                self.assertTrue(encrypted.exists())
-                self.assertIn("saved=1", output.read_text())
-
-    def test_independent_chrome_cannot_access_shared_cache(self):
-        from unittest.mock import patch
-        env = {"RUNNER_TEMP": str(self.root), "GITHUB_OUTPUT": str(self.root / "output"),
-               "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
-               "GITHUB_WORKFLOW": "chrome", "GITHUB_REPOSITORY": "autoactions/actions",
-               "ATTEMPT_ID": "fixture", "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1"}
-        with patch.dict(os.environ, env):
-            for mode in ("independent", "shared", "unknown", ""):
-                with patch.dict(os.environ, {"SESSION_BROWSER_PROFILE_MODE": mode}):
-                    for operation in ("prepare", "restore", "save"):
-                        with self.assertRaises(ValueError):
-                            cache.session_cache(operation)
-            self.assertFalse((self.root / "session-browser-cache").exists())
-            self.assertFalse((self.root / "session-rca").exists())
+            self.assertFalse(encrypted.exists())
 
     def test_newer_profile_is_not_published_or_overwritten(self):
         self.save()
@@ -159,8 +114,9 @@ fs.writeFileSync(destination, Buffer.concat([
                 "GITHUB_WORKFLOW": "ubuntu", "GITHUB_REPOSITORY": "autoactions/actions",
                 "ATTEMPT_ID": "fixture", "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1",
                 "SESSION_TAILSCALE_HOSTNAME": "session-ubuntu", "CACHE_RESTORE_OUTCOME": "failure"}):
-            cache.session_cache("restore")
-            self.assertFalse(output.exists())
+            with self.assertRaises(ValueError):
+                cache.session_cache("restore")
+            self.assertIn("restore_state=download_failed", output.read_text())
             self.assertFalse((self.root / "session-rca").exists())
 
     def test_roundtrip_and_immutable_snapshot(self):
@@ -243,7 +199,7 @@ fs.writeFileSync(destination, Buffer.concat([
         output = self.root / "output"
         env = {"RUNNER_TEMP": str(self.root), "GITHUB_OUTPUT": str(output),
                "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
-               "GITHUB_WORKFLOW": "ubuntu", "GITHUB_REPOSITORY": "autoactions/actions",
+               "GITHUB_WORKFLOW": "chrome", "GITHUB_REPOSITORY": "autoactions/actions",
                "ATTEMPT_ID": "11111111-1111-4111-8111-111111111111",
                "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1",
                "SESSION_TAILSCALE_HOSTNAME": "session-ubuntu", "CACHE_RESTORE_OUTCOME": "success"}
@@ -276,13 +232,16 @@ fs.writeFileSync(destination, Buffer.concat([
                     self.assertFalse((restored_profile / name).exists())
                 else:
                     self.assertEqual((restored_profile / name).read_bytes(), data)
-            marker = restored_profile.with_suffix(".clean-close")
-            self.assertEqual(marker.read_bytes(), b"closed\n")
+            for state, closed in (("download_failed", True), ("restored", False)):
+                with patch.dict(os.environ, {"CACHE_RESTORE_STATE": state}), \
+                        patch("session_chrome.profile_closed", return_value=closed):
+                    self.set_key_env()
+                    with self.assertRaises(ValueError):
+                        cache.session_cache("save")
+                    self.assertFalse(encrypted.exists())
 
-            with patch("session_idle.read_agent", return_value={"state": "idle"}), \
-                 patch("session_idle.ssh_state", return_value="clear"), \
-                 patch("session_idle.exchange", return_value="ready"), \
-                 patch("ubuntu_browser_gui.ManualBrowser.status", return_value={"state": "absent"}):
+            with patch.dict(os.environ, {"CACHE_RESTORE_STATE": "restored"}), \
+                    patch("session_chrome.profile_closed", return_value=True):
                 self.set_key_env()
                 cache.session_cache("save")
             self.assertIn("saved=1", output.read_text())
@@ -300,6 +259,7 @@ fs.writeFileSync(destination, Buffer.concat([
             with patch.dict(os.environ, {"RUNNER_TEMP": str(next_run),
                     "GITHUB_OUTPUT": str(next_output), "GITHUB_RUN_ID": "124",
                     "ATTEMPT_ID": "22222222-2222-4222-8222-222222222222",
+                    "GITHUB_WORKFLOW": "ubuntu",
                     "CACHE_RESTORE_OUTCOME": "success"}):
                 self.set_key_env()
                 with patch.object(cache, "chrome_version", return_value=(158, 0, 8127, 36)):
@@ -362,13 +322,36 @@ fs.writeFileSync(destination, Buffer.concat([
 
     def test_profile_consumers_use_single_key_and_preserve_archive_format_fallback(self):
         workflows = Path(__file__).resolve().parents[1] / ".github" / "workflows"
-        for name, count in (("ubuntu.yml", 3),):
+        for name, count in (("ubuntu.yml", 2), ("chrome.yml", 3)):
             workflow = (workflows / name).read_text()
             self.assertEqual(workflow.count("SESSION_CACHE_KEY: ${{ secrets.SESSION_CACHE_KEY }}"), count)
             self.assertNotIn("SESSION_CACHE_KEY: ${{ secrets.SESSION_BROWSER_CACHE_KEY }}", workflow)
         workflow = (workflows / "ubuntu.yml").read_text()
         self.assertLess(workflow.index("${{ steps.browser_cache.outputs.prefix }}"),
                         workflow.index("${{ steps.browser_cache.outputs.legacy_prefix }}"))
+
+    def test_missing_cache_requires_authoritative_absence(self):
+        env = {"RUNNER_TEMP": str(self.root), "GITHUB_OUTPUT": str(self.root / "output"),
+               "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
+               "GITHUB_WORKFLOW": "chrome", "GITHUB_REPOSITORY": "autoactions/actions",
+               "GITHUB_REF": "refs/heads/main", "CACHE_RESTORE_OUTCOME": "success",
+               "CACHE_RESTORE_TOKEN": "fixture",
+               "ATTEMPT_ID": "fixture", "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1"}
+        with patch.dict(os.environ, env):
+            self.set_key_env()
+            cache.session_cache("prepare")
+            self.set_key_env()
+            with patch("github_action.OPENER.open", side_effect=OSError):
+                with self.assertRaises(OSError):
+                    cache.session_cache("restore")
+            self.assertNotIn("restore_state=miss", (self.root / "output").read_text())
+            self.set_key_env()
+            os.environ["CACHE_RESTORE_TOKEN"] = "fixture"
+            with patch("github_action.OPENER.open") as open_cache:
+                open_cache.return_value.__enter__.return_value.read.return_value = b'{"total_count":0,"actions_caches":[]}'
+                cache.session_cache("restore")
+                self.assertEqual(open_cache.call_count, 2)
+            self.assertIn("restore_state=miss", (self.root / "output").read_text())
 
     def test_live_lock_and_link_refused(self):
         lock = self.profile / "SingletonLock"

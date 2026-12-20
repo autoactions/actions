@@ -177,32 +177,38 @@ inspect the bootstrap step's `phase` and safe `reason` code (including HTTP
 status/rate limit and Release validation failures). It does not print raw
 exceptions, URLs, response bodies or credentials.
 
-### Ubuntu Browser Profile (Spec #1119)
+### Chrome Profile ownership (Spec #1460)
 
-Fixed Ubuntu alone restores and saves the existing encrypted Chrome Profile.
-Ordinary development does not start a browser or download the GUI image.
-The official Chrome DevTools MCP starts headless host Chrome on demand.
-For human interaction, RCA closes the host browser normally before starting
-a temporary Chrome container using the same Profile and host Chrome version.
-Its GUI uses the shared Clerk-protected temporary link. RCA blocks new browser
-calls until ingress and container cleanup and a clean Profile close are confirmed.
-Manual ingress bounds cloudflared request drain to 2s within RCA's dedicated
-5s normal stop grace; other Session tunnels retain their existing behavior.
-Afterward rediscover MCP; the old browser instance and page IDs are not retained.
-Normal stop freezes GUI, RCA and SSH admissions and confirms the browser's
-clean close before saving encrypted Cache. Forced termination, invalid restore
-or failed save preserves the previous successful snapshot.
-Independent Chrome Session always uses a disposable /config, never the Ubuntu
-Profile. It can coexist with Ubuntu and occupies one of the existing four slots.
+After the coordinated rollout, Chrome Session is the only writer of the
+existing encrypted Chrome Profile Cache. Manage profiles and log in using
+Chrome's own UI. Choose Chrome's **Exit** when finished. A normal disconnected
+idle return or lifetime expiry also closes Chrome before saving. Portal
+cancellation is forced termination, not a save. Wait for the physical GitHub
+Run's **Chrome Profile saved and verified** result before opening a new
+consumer. A failed or unconfirmed save does not trigger automatic retry or
+deletion of the previous cache.
 
-The fixed Ubuntu Profile Cache and Pi Agent encrypted OAuth cache use the repository
-Secret `SESSION_CACHE_KEY` as their encryption master key. Ubuntu and Pi Agent
-receive this same Runner-level key under their existing runtime variable
-names. It is separate from each Worker’s Cloudflare runtime configuration.
-The encrypted Profile format derives a browser-specific AES-256-GCM key with
-HKDF-SHA256. New `aead2` entries are restored first, with `aead1` entries as a
-read-and-migrate fallback after a verified normal close. Missing or invalid
-key inputs disable only the Cache, and the Session can still start.
+Fixed Ubuntu restores the latest successful Profile at startup and works
+with its own local writable copy; it never publishes that copy. Chrome still
+starts on demand through the official Chrome DevTools MCP. Omit
+`profile_directory` for Chrome's default choice or use `Default` / `Profile N`
+to select a known native directory; Chrome's `chrome://version` page shows the
+directory name in Profile Path. Existing Ubuntu Sessions keep their original
+copy, and another fixed Ubuntu Session can use a different selection.
+
+Chrome and Ubuntu use the same Runner-installed Chrome version and existing
+encrypted cache namespace and format; the independent Chrome container mounts
+that browser read-only. No key or Cache Runtime Token is passed to a browser,
+RCA Shell or Remote Control client. The repository Secret `SESSION_CACHE_KEY`
+retains its existing purpose and is separate from Worker configuration.
+A confirmed cache miss permits an empty Profile. A download, authentication or
+version failure does not publish a replacement archive; ordinary Ubuntu
+Shell work remains available. GitHub cache eviction can require a fresh login.
+
+Before activating the paired change, confirm the previous Ubuntu writer Jobs
+are physically finished, the encrypted cache is restorable and both Actions'
+dispatch pins point at the approved execution source. Source merging does
+not sync the execution repository, publish, or grant rollout authorization.
 
 ### Ubuntu Session idle return (Spec #187)
 
@@ -226,8 +232,8 @@ python3 "$RUNNER_TEMP/session-rca/browser-gui-tools/session_idle.py" request-sto
 
 The command returns immediately; `pending` is only request admission.
 Hold may wait up to 30 seconds for the submitting Shell to finish. It will
-then reuse the normal freeze, drain and Cache-save path without waiting for
-the 30-minute idle threshold. Busy SSH/GUI, unknown state, an expired request
+then freeze and drain using the existing normal-stop path without waiting for
+the 30-minute idle threshold. Busy SSH, unknown state, an expired request
 or unconfirmed freeze blocks normal stop; no delayed retry is scheduled.
 A new explicit request needs a new ID. During a still-running Session,
 `stop-status finish-work` reads the same local receipt; avoid repeatedly

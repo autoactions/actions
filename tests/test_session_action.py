@@ -131,15 +131,15 @@ class SessionProtocolTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "Web Session private POSIX files")
     def test_tunnel_credentials_reject_wrong_service_response_and_expired_job(self):
         with tempfile.TemporaryDirectory() as path:
-            env = {**self.settings(), "RUNNER_TEMP": path, "GITHUB_WORKFLOW": "ubuntu",
+            env = {**self.settings(), "RUNNER_TEMP": path, "GITHUB_WORKFLOW": "chrome",
                    "DURATION_MINUTES": "7"}
-            origin = "https://ubuntu.sessions.example.invalid"
+            origin = "https://chrome.sessions.example.invalid"
             data = {"result": "tunnel_credentials", "origin": origin, "token": "fixture"}
             with mock.patch.dict(os.environ, env, clear=True), \
                  mock.patch.object(session, "session_deadline", return_value=10**10), \
                  mock.patch.object(action, "github_token", return_value="signed-jwt"):
-                for change in [{"origin": "https://chrome.sessions.example.invalid"},
-                               {"origin": "https://ubuntu.trycloudflare.com"},
+                for change in [{"origin": "https://code-server.sessions.example.invalid"},
+                               {"origin": "https://chrome.trycloudflare.com"},
                                {"origin": origin + "/evil"}, {"token": "bad\nsecret"},
                                {"unexpected": True}]:
                     with self.subTest(change=change), \
@@ -576,38 +576,24 @@ class SessionProtocolTests(unittest.TestCase):
                 ):
                     session.start()
 
-    def test_requested_normal_stop_reuses_existing_cache_gate(self):
+    def test_requested_normal_ubuntu_stop_never_seals_a_profile(self):
         import sys
-        for cache, fence, ssh, expected in [
-            ("1", "ready", "clear", "browser_snapshot=1\n"),
-            ("1", "busy", "clear", ""),
-            ("1", "ready", "unknown", ""),
-            ("0", "ready", "clear", ""),
-        ]:
-            with self.subTest(cache=cache, fence=fence, ssh=ssh), tempfile.TemporaryDirectory() as root:
-                output = Path(root) / "output"
-                output.touch()
-                fake_idle = mock.Mock()
-                fake_idle.reviewed_runner.return_value = True
-                fake_idle.hold_until.return_value = "requested"
-                fake_idle.exchange.return_value = fence
-                fake_idle.ssh_state.return_value = ssh
-                with mock.patch.dict(os.environ, {
-                    "GITHUB_WORKFLOW":"ubuntu", "DURATION_MINUTES":"5",
-                    "RUNNER_TEMP":root, "GITHUB_OUTPUT":str(output),
-                    "SESSION_BROWSER_CACHE_READY":cache}, clear=True), \
-                    mock.patch.dict(sys.modules, {"session_idle":fake_idle}), \
-                    mock.patch.object(action, "reviewed_runner", return_value=True), \
-                    mock.patch.object(session, "recorded_start", return_value=1000), \
-                    mock.patch.object(session, "ready_timestamp", return_value=1001), \
-                    mock.patch.object(session.time, "time", return_value=1002), \
-                    mock.patch.object(session.time, "sleep") as sleep:
-                    session.hold()
-                self.assertEqual(output.read_text(), expected)
-                fake_idle.hold_until.assert_called_once_with(1300,1001000)
-                sleep.assert_not_called()
-                if cache=="0":
-                    fake_idle.exchange.assert_not_called()
+        with tempfile.TemporaryDirectory() as root:
+            output = Path(root) / "output"
+            output.touch()
+            fake_idle = mock.Mock()
+            fake_idle.hold_until.return_value = "requested"
+            with mock.patch.dict(os.environ, {
+                "GITHUB_WORKFLOW": "ubuntu", "DURATION_MINUTES": "5",
+                "RUNNER_TEMP": root, "GITHUB_OUTPUT": str(output)}, clear=True), \
+                mock.patch.dict(sys.modules, {"session_idle": fake_idle}), \
+                mock.patch.object(action, "reviewed_runner", return_value=True), \
+                mock.patch.object(session, "recorded_start", return_value=1000), \
+                mock.patch.object(session, "ready_timestamp", return_value=1001):
+                session.hold()
+            fake_idle.hold_until.assert_called_once_with(1300, 1001000)
+            fake_idle.exchange.assert_not_called()
+            self.assertEqual(output.read_text(), "")
 
     def test_hold_rejects_bad_duration_and_does_not_extend_clock(self):
         with tempfile.TemporaryDirectory() as root:

@@ -168,25 +168,9 @@ jobs:
           test "$(curl --silent --max-time 2 -H "Host: $SESSION_SERVICE.sessions.example.invalid" --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8081/)" = 302
           test "$(curl --silent --max-time 2 -H "Host: $SESSION_SERVICE.sessions.example.invalid" --request POST -H "Origin: https://$SESSION_SERVICE.sessions.example.invalid" --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8081/)" = 401
 
-      - name: Smoke fixed Ubuntu Profile handoff beside independent Chrome
+      - name: Smoke normally closing and restoring an isolated Chrome Profile
         if: ${{ matrix.service == 'chrome' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          before="$(docker inspect -f '{{.Id}}' session-chrome)"
-          python3 tests/smoke_ubuntu_browser_gui.py
-          test "$(docker inspect -f '{{.Id}}' session-chrome)" = "$before"
-          test "$(docker inspect -f '{{.State.Running}}' session-chrome)" = true
-
-      - name: Verify disposable Chrome never mounts Ubuntu Profile
-        if: ${{ matrix.service == 'chrome' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          test ! -e "$RUNNER_TEMP/session-rca"
-          test ! -e "$RUNNER_TEMP/session-browser-cache"
-          docker inspect session-chrome --format '{{range .Mounts}}{{println .Destination}}{{end}}' > "$RUNNER_TEMP/chrome-mounts"
-          if grep -Ex "/(shared-profile|opt/google/chrome)" "$RUNNER_TEMP/chrome-mounts"; then exit 1; fi
+        run: python3 tests/smoke_chrome_session_profile.py
 
       - name: Remove transient local service
         if: always()

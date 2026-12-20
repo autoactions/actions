@@ -146,13 +146,11 @@ class SessionWorkflowInvariants(unittest.TestCase):
                 self.assertIn("  contents: read", yml)
                 self.assertNotIn("contents: write", yml)
 
-    def test_only_ubuntu_reads_repository_idle_minutes(self):
-        ubuntu = (ROOT / ".github/workflows/ubuntu.yml").read_text()
-        self.assertIn("SESSION_IDLE_MINUTES: ${{ vars.SESSION_IDLE_MINUTES || '30' }}", ubuntu)
-        for name in ("windows", "chrome", "code-server", "openlist"):
+    def test_only_ubuntu_and_chrome_read_repository_idle_minutes(self):
+        for name in ("ubuntu", "chrome", "windows", "code-server", "openlist"):
             with self.subTest(name=name):
                 workflow = (ROOT / ".github/workflows" / (name + ".yml")).read_text()
-                self.assertNotIn("SESSION_IDLE_MINUTES", workflow)
+                self.assertEqual("SESSION_IDLE_MINUTES" in workflow, name in ("ubuntu", "chrome"))
 
     def test_session_claim_precedes_tailnet_and_protected_resources(self):
         """A manual GitHub dispatch can run without a D1 Attempt; it must not
@@ -260,8 +258,8 @@ class SessionWorkflowInvariants(unittest.TestCase):
         self.assertNotIn("--remote-debugging-port", chrome)
         self.assertNotIn("/shared-profile", chrome)
         self.assertNotIn("9222:9222", chrome)
-        self.assertNotIn("--env 'RESTART_APP=false'", chrome)
-        self.assertIn('RESTART_APP=false', (ROOT / '.github/scripts/ubuntu_browser_gui.py').read_text())
+        self.assertIn("--env 'RESTART_APP=false'", chrome)
+        self.assertIn("target=/opt/google/chrome,readonly", chrome)
         self.assertIn("--auth none", code)
         self.assertNotIn("--auth password", code)
         self.assertNotIn("SESSION_SERVICE_PASSWORD", code)
@@ -291,15 +289,17 @@ class SessionWorkflowInvariants(unittest.TestCase):
         self.assertNotIn("Complete the email one-time PIN gate", tunnel)
         self.assertNotIn('secrets.SESSION_SERVICE_PASSWORD', tunnel)
 
-    def test_ubuntu_gui_gate_has_no_email_or_detached_process_fallback(self):
-        tunnel = (ROOT / ".github/scripts/start-tunnel.sh").read_text()
-        workflow = (ROOT / ".github/workflows/ubuntu.yml").read_text()
-        self.assertIn("managed-serve", tunnel)
-        self.assertIn('wait -n "$pid" "$gate_pid"', tunnel)
-        self.assertIn("session-identity.json", workflow)
-        self.assertIn("web_session_gate.py", workflow)
-        self.assertNotIn("OWNER_EMAIL", workflow)
-        self.assertNotIn("--allowed-mail", tunnel)
+    def test_ubuntu_restores_only_and_chrome_verifies_its_saved_generation(self):
+        ubuntu = (ROOT / ".github/workflows/ubuntu.yml").read_text()
+        chrome = (ROOT / ".github/workflows/chrome.yml").read_text()
+        self.assertIn("actions/cache/restore@", ubuntu)
+        self.assertNotIn("actions/cache/save@", ubuntu)
+        self.assertNotIn("session_action.py tunnel", ubuntu)
+        self.assertNotIn("ubuntu_browser_gui", ubuntu)
+        self.assertIn("request-stop", (ROOT / ".github/scripts/session_idle.py").read_text())
+        self.assertLess(chrome.index("session_action.py hold"), chrome.index("actions/cache/save@"))
+        self.assertLess(chrome.index("actions/cache/save@"), chrome.index("lookup-only: true"))
+        self.assertIn("steps.browser_cache_verify.outputs.cache-hit", chrome)
 
     def test_windows_rdp_uses_existing_account_and_private_firewall(self):
         rdp = (ROOT / ".github/scripts/windows-rdp.ps1").read_text()
