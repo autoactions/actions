@@ -31,6 +31,11 @@ def write_source(folder, products):
 
 class ArtifactTaskTests(unittest.TestCase):
     def setUp(self):
+        declaration = (ROOT / ".github/workflows/media-download.yml").read_text()
+        rules = next(line for line in declaration.splitlines()
+                     if line.startswith("  WORKFLOW_ACTION_INPUT_RULES: "))
+        rules = rules.split(": ", 1)[1][1:-1]
+        self.enterContext(patch.dict(os.environ, {"WORKFLOW_ACTION_INPUT_RULES": rules}))
         self.request = {"urls": ["https://example.com/media.mp4?v=7"],
                         "path": "test/one", "media": ["video"]}
 
@@ -42,12 +47,47 @@ class ArtifactTaskTests(unittest.TestCase):
                          ["video", "audio"])
         self.assertEqual(task.validate({"urls": self.request["urls"], "path": "one"})["media"], ["video"])
         for change in ({"urls": []}, {"urls": [""]}, {"urls": "https://example.com/a"},
-                       {"urls": ["https://example.com/a?ToKeN=x"]},
-                       {"urls": ["https://user:password@example.com/a"]},
                        {"path": "../outside"}, {"media": ["all"]},
                        {"media": []}, {"media": "video"}, {"extra": True}):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 task.validate({**self.request, **change})
+
+    def read_dispatch(self, request):
+        fields = {**request, "urls": json.dumps(request["urls"]),
+                  "media": json.dumps(request["media"])}
+        with tempfile.TemporaryDirectory() as tmp:
+            event = Path(tmp) / "event.json"
+            event.write_text(json.dumps({"inputs": fields}), encoding="utf-8")
+            with patch.dict(os.environ, {"GITHUB_EVENT_PATH": str(event)}):
+                return task.read_event()
+
+    def test_reviewed_url_rule_handles_public_queries_without_runtime_drift(self):
+        for url in (
+            "https://example.com/clip?format%2Etype=mp4",
+            "https://example.com/clip?%E8%AA%9E=zh&language_policy=public",
+            "https://example.com/clip?caption=author%2Dmetadata&time=30",
+        ):
+            with self.subTest(url=url):
+                public = {**self.request, "urls": [url]}
+                self.assertEqual(self.read_dispatch(public), public)
+        for key in ("session_id", "access_token", "X-Amz-Signature",
+                    "%74oken", "format%26quality"):
+            with self.subTest(key=key), self.assertRaisesRegex(
+                    task.TaskError, "^SOURCE_URL_NOT_ADMITTED$"):
+                self.read_dispatch({**self.request, "urls": [
+                    f"https://example.com/clip?{key}=TEST_ONLY"]})
+        with self.assertRaisesRegex(task.TaskError, "^SOURCE_URL_NOT_ADMITTED$"):
+            self.read_dispatch({**self.request, "urls": [
+                "https://fixture:fixture@example.com/clip"]})
+
+    def test_url_rule_is_required_from_trusted_declaration(self):
+        with patch.dict(os.environ, {"WORKFLOW_ACTION_INPUT_RULES": "{}"}):
+            with self.assertRaisesRegex(task.TaskError, "^SOURCE_RULE_UNAVAILABLE$"):
+                self.read_dispatch(self.request)
+        runner = (ROOT / ".github/scripts/artifact-task-runner.sh").read_text()
+        self.assertLess(runner.index('artifact_task.py" prepare'),
+                        runner.index("docker build"))
+        self.assertIn("$task_dir/request.json:/request.json:ro", runner)
 
     def test_retired_workflows_are_no_longer_registered_sources(self):
         workflows = ROOT / ".github/workflows"

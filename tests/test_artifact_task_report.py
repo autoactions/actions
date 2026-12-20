@@ -446,6 +446,19 @@ class ArtifactTaskReportTests(unittest.TestCase):
         self.assertEqual(len(set(value["verified_files"])), 4)
         self.assertTrue(value["failures_truncated"])
 
+    def test_report_limits_match_worker_utf16_lengths(self):
+        names = ["x" * 34 + "🎞.mkv", "x" * 43 + "🎬.mkv", "x" * 42 + "🎬🎬.vtt"]
+        report.produced(self.path, names, failures=[])
+        report.record_upload(self.path, names[0], "verified", 2)
+        report.record_batch_failure(self.path, names[1], "DESTINATION_CONFLICT", 1,
+                                    "source:2:video:upload:DESTINATION_CONFLICT")
+        report.begin_upload(self.path, names[2], 0)
+        value = self.read()
+        for name in [*value["verified_files"], value["failed_file"], value["unknown_file"]]:
+            self.assertLessEqual(len(name.encode("utf-16-le")) // 2, 48, name)
+        self.assertTrue(value["verified_files"][0].endswith(".mkv"))
+        self.assertEqual([value["uploaded_count"], value["failed_count"]], [1, 1])
+
     def test_media_download_output_contract_is_closed(self):
         source = (ROOT / ".github/workflows/media-download.yml").read_text()
         line = next(line for line in source.splitlines()

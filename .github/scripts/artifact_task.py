@@ -8,7 +8,6 @@ import shutil
 import stat
 import sys
 import time
-from urllib.parse import unquote_plus, urlsplit
 
 from artifact_destination import DestinationUnverified, approved_remote_path, plan_targets
 from artifact_inputs import InvalidArtifactInput, _destination, _safe_text, _unique_pairs
@@ -20,12 +19,6 @@ MEDIA = ("video", "audio", "subtitles")
 MANIFEST = ".media-batch.json"
 MANIFEST_BYTES = 16 * 1024 * 1024
 CODE = re.compile(r"[A-Z][A-Z0-9_]{0,79}")
-CREDENTIAL = re.compile(
-    r"(?:.*[_-])?(?:auth(?:orization)?|api[_-]?key|cookie|credential|jwt|"
-    r"key[_-]?pair[_-]?id|password|passwd|policy|secret|sig(?:nature)?|token)"
-    r"|x-(?:amz|goog)-[^&=]+",
-    re.I,
-)
 # The runner retains the hard 300-minute limit including cleanup and receipt.
 MAX_TASK_SECONDS = 5 * 60 * 60
 UPLOAD_RESERVE_SECONDS = 10 * 60
@@ -40,17 +33,14 @@ def safe_code(error):
     return code if CODE.fullmatch(code) else "TASK_FAILED"
 
 
-def _reject_credentials(source):
-    # Recognizable forms only, not a promise to detect arbitrary secrets.
+def _source_rule():
+    # Use the same reviewed rule that Workflow enforces before dispatch. No
+    # fallback: the runner must never accept a broader input than the declaration.
     try:
-        url = urlsplit(source)
-    except ValueError:
-        return  # Producer separately classifies invalid sources.
-    keys = [pair.partition("=")[0] for pair in url.query.replace(";", "&").split("&")]
-    if "@" in url.netloc or any(
-            re.search(r"%(?!20)[0-7][0-9a-f]", key, re.I) or CREDENTIAL.fullmatch(unquote_plus(key))
-            for key in keys):
-        raise TaskError("SOURCE_CREDENTIALS_NOT_SUPPORTED")
+        item = json.loads(os.environ["WORKFLOW_ACTION_INPUT_RULES"])["urls"]["items"]
+        return re.compile(item["pattern"])
+    except (KeyError, TypeError, ValueError, re.error):
+        raise TaskError("SOURCE_RULE_UNAVAILABLE") from None
 
 
 def validate(inputs):
@@ -61,7 +51,6 @@ def validate(inputs):
         raise TaskError("INPUT_INVALID")
     for source in urls:
         _safe_text(source, 2048, "INPUT_INVALID")
-        _reject_credentials(source)
     media = inputs.get("media", ["video"])
     if not isinstance(media, list) or not media or any(kind not in MEDIA for kind in media):
         raise TaskError("INPUT_INVALID")
@@ -93,7 +82,11 @@ def read_event():
                 decoded[key] = json.loads(decoded[key])
     except (KeyError, TypeError, ValueError):
         raise TaskError("INPUT_INVALID") from None
-    return validate(decoded)
+    request = validate(decoded)
+    admitted = _source_rule()
+    if not all(admitted.fullmatch(source) for source in request["urls"]):
+        raise TaskError("SOURCE_URL_NOT_ADMITTED")
+    return request
 
 
 def _deadline(reserve=0):

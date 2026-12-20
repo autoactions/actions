@@ -29,19 +29,32 @@ def _path(value=None):
     return Path(value) if value else None
 
 
-def _name(value, limit=48):
+def _utf16_units(value):
+    # Workflow validates maxLength with JavaScript String.length.
+    return len(value.encode("utf-16-le")) // 2
+
+
+def _clip_utf16(value, limit):
+    size = 0
+    for index, char in enumerate(value):
+        size += 2 if ord(char) > 0xFFFF else 1
+        if size > limit:
+            return value[:index]
+    return value
+
+
+def _name(value, limit=48, byte_limit=192):
     name = Path(str(value)).name
     name = "".join("_" if ord(char) < 32 or ord(char) == 127 else char
                    for char in name).strip() or "unknown"
-    # Bound serialized bytes, not just Unicode code points (emoji can occupy
-    # twelve bytes in ensure_ascii JSON). Retain the fingerprint and extension.
+    # UTF-16 field length and JSON wire size are separate constraints.
     encoded_size = lambda text: len(json.dumps(text, ensure_ascii=True)) - 2
-    if len(name) > limit or encoded_size(name) > 192:
+    if _utf16_units(name) > limit or encoded_size(name) > byte_limit:
         suffix = Path(name).suffix[:12]
         marker = "~" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:8]
         tail = marker + suffix
-        head = name[:max(1, limit - len(tail))]
-        while head and encoded_size(head + tail) > 192:
+        head = _clip_utf16(name, limit - _utf16_units(tail))
+        while head and encoded_size(head + tail) > byte_limit:
             head = head[:-1]
         name = head + tail
     return name
@@ -171,7 +184,7 @@ def _write(path, report):
     )
     report["failed_file"] = _name(report["failed_file"]) if report["failed_file"] else ""
     report["unknown_file"] = _name(report["unknown_file"]) if report["unknown_file"] else ""
-    report["summary"] = str(report["summary"])[:120]
+    report["summary"] = _clip_utf16(str(report["summary"]), 120)
     raw = json.dumps(report, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
     if len(raw) > MAX_REPORT_BYTES:
         raise ValueError("artifact report exceeds the signed result budget")
@@ -238,10 +251,10 @@ def record_upload(path, name, status, remaining, *, file_reference=None):
     report["not_attempted_count"] = remaining
     if status == "verified":
         report["uploaded_count"] += 1
-        entry = "Uploaded:" + _name(name, 39)
+        entry = "Uploaded:" + _name(name, 39, 183)
     elif status == "skipped":
         report["skipped_count"] += 1
-        entry = "Skipped:" + _name(name, 40)
+        entry = "Skipped:" + _name(name, 40, 184)
     else:
         raise ValueError("invalid artifact upload status")
     if len(report["verified_files"]) < 4:
